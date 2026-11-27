@@ -2,6 +2,7 @@ import {
   bearing,
   calm,
   efficiency,
+  gravity,
   powerTerms,
   type Point,
   type Ride,
@@ -172,7 +173,7 @@ export async function analyzeRide(
         ...(section.segment ? { segment: section.segment } : {}),
       });
     }
-    if (windows.length) return { windows, issue: [...notes].join(" ") || undefined };
+    if (windows.length) return finish(windows, notes, streams);
   }
   if (options.mode !== "laps")
     notes.add("No steady sections found (straight, constant-grade stretches of a minute or more with steady pedalling), so the recorded laps are shown.");
@@ -238,6 +239,47 @@ export async function analyzeRide(
   }
   if (hasLaps && previousEnd < last)
     notes.add("Recorded time outside lap boundaries was omitted.");
+  return finish(windows, notes, streams);
+}
+
+export const impossiblePower = "Power too low for this climb";
+export const suspectRide = "Power on this ride looks unreliable";
+const minimumMass = 50;
+// Any two minutes that climb 20 m or more need at least the energy to lift a
+// 50 kg rider and bike, less the kinetic energy they carried in. Independent
+// of road shape, so hairpin climbs that never form sections are checked too.
+export function impossibleClimb(s: Streams) {
+  const t = s.time?.data ?? [], z = s.altitude?.data ?? [], p = s.watts?.data ?? [],
+    d = s.distance?.data ?? [], v = s.velocity_smooth?.data;
+  let start = 0, energy = 0, glitch = false;
+  for (let i = 1; i < t.length; i++) {
+    const dt = t[i] - t[i - 1];
+    // Blocks restart at recording gaps, where altitude can jump legitimately.
+    if (dt > 8) {
+      [start, energy, glitch] = [i, 0, false];
+      continue;
+    }
+    if (Number.isFinite(p[i])) energy += Math.max(0, p[i]) * dt;
+    if (!(Math.abs(z[i] - z[i - 1]) <= 5)) glitch = true; // altimeter jump
+    if (t[i] - t[start] < 120) continue;
+    const rise = z[i] - z[start];
+    const kinetic = v && Number.isFinite(v[i]) && Number.isFinite(v[start]) ? (v[i] ** 2 - v[start] ** 2) / 2 : 0;
+    const needed = minimumMass * (gravity * rise + kinetic);
+    // Below 2 m/s the rider may be walking the bike.
+    const riding = (d[i] - d[start]) / (t[i] - t[start]) >= 2;
+    if (!glitch && riding && rise >= 20 && energy * efficiency < 0.8 * needed) return true;
+    [start, energy, glitch] = [i, 0, false];
+  }
+  return false;
+}
+// One physically impossible stretch makes the whole ride suspect: motor
+// assistance or a faulty meter also lowers power where it can't be seen.
+function finish(windows: Window[], notes: Set<string>, streams?: Streams): Analysis {
+  if (windows.some((w) => w.flags.includes(impossiblePower)) || (streams && impossibleClimb(streams))) {
+    for (const w of windows)
+      if (!w.flags.includes(impossiblePower)) w.flags.push(suspectRide);
+    notes.add("Measured power is too low for at least one climb (e-bike, lift or power meter fault?).");
+  }
   return { windows, issue: [...notes].join(" ") || undefined };
 }
 
@@ -399,6 +441,11 @@ async function summarizeUnit(
   if (duration < 45) flags.add("Short effort");
   if (speed < 2 || watts <= 25) flags.add("Low speed or power");
   if (Math.abs(grade) >= 0.22) flags.add("Steep grade");
+  // Even a 50 kg rider and bike must supply gravity and kinetic power on a
+  // climb. Far less than that means assistance, a lift or a faulty meter.
+  const climbing = (terms.load / duration) * minimumMass;
+  if (climbing > 50 && watts * efficiency < 0.8 * climbing)
+    flags.add(impossiblePower);
   if (
     Math.sqrt(Math.max(0, squaredWatts / duration - watts ** 2)) >
     0.3 * watts

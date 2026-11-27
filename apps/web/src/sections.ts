@@ -123,7 +123,8 @@ export function findSections(
     for (let i = start + 1; i <= end; i++)
       if (usable(i) && angle(heading[i], mean) > headingLimit) return null;
     const watts = energy / seconds;
-    if (watts < 50) return null;
+    // Low but real power stays in, so impossibly low climbs can be flagged.
+    if (watts < 20) return null;
     const cv = Math.sqrt(Math.max(0, squared / seconds - watts * watts)) / watts;
     if (cv > maxPowerCv) return null;
     if (v && Number.isFinite(v[start]) && Number.isFinite(v[end])) {

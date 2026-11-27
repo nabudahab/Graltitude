@@ -24,7 +24,7 @@ import {
   previouslyExcluded,
   type RideDetail,
 } from "./streams";
-import { markAway, recencyWeighted } from "./calibration";
+import { findAreas, markAway, recencyWeighted } from "./calibration";
 import "./style.css";
 
 type Prefs = {
@@ -62,6 +62,8 @@ function duration(s: number) {
     String(Math.round(s) % 60).padStart(2, "0")
   );
 }
+const place = ([lat, lon]: [number, number]) =>
+  `${Math.abs(lat).toFixed(1)}°${lat >= 0 ? "N" : "S"} ${Math.abs(lon).toFixed(1)}°${lon >= 0 ? "E" : "W"}`;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const selected = (r: Window, p: Prefs) => included(r, p.choices);
 function Mark() {
@@ -201,6 +203,11 @@ function App() {
     () => markAway(loadedRides, (r) => prefs.assign[r.id] ?? r.bike),
     [loadedRides, prefs.assign],
   );
+  // Places each bike is ridden regularly, for area-specific calibration.
+  const areas = useMemo(
+    () => findAreas(loadedRides, (r) => prefs.assign[r.id] ?? r.bike),
+    [loadedRides, prefs.assign],
+  );
   const historyRides = useMemo(
     () => rides.filter(
       (ride) =>
@@ -262,9 +269,10 @@ function App() {
           mass: prefs.mass[b.id] ?? b.mass,
           crr: prefs.crr[b.id] ?? 0.005,
           rows: recencyWeighted(rows.filter((r) => r.bike === b.id)),
+          areas: areas.get(b.id) ?? [],
         })),
     });
-  }, [rides, allBikes, prefs, active]);
+  }, [rides, allBikes, prefs, active, areas]);
   useEffect(() => {
     engine.current?.postMessage({
       type: "plan",
@@ -1030,6 +1038,13 @@ function App() {
                       power-error sensitivity
                     </small>
                   )}
+                  {"area" in r && r.area && (
+                    <small>
+                      Using the calibration from your rides around{" "}
+                      {place(r.area.center)}, which predicts power there more
+                      accurately.
+                    </small>
+                  )}
                   {live && course.stravaId && useHistory && r.model &&
                     (r.historyEfforts || historyComplete) && (
                       <small>
@@ -1102,6 +1117,17 @@ function App() {
                       "%."}
                   {r.model?.assumedCrr &&
                     " Add a sheltered loop at several speeds to separate drag from rolling resistance."}
+                  {r.model?.areas?.map((a) => (
+                    <span key={a.id}>
+                      <br />
+                      Around {place(a.center)} ({a.rides.length} rides):{" "}
+                      {a.areaError == null
+                        ? `shared calibration, ${a.sharedError.toFixed(1)} W error there.`
+                        : a.used
+                          ? `own calibration, ${a.areaError.toFixed(1)} W error there vs ${a.sharedError.toFixed(1)} W shared.`
+                          : `shared calibration, ${a.sharedError.toFixed(1)} W error there vs ${a.areaError.toFixed(1)} W from its own rides.`}
+                    </span>
+                  ))}
                 </p>
               ))}
               <small>

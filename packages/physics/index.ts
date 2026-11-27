@@ -56,6 +56,18 @@ export type Model = {
   calibrationRides: number;
   heldOutRides: number;
   timingErrorPct: number | null;
+  // Held-out mean absolute power error per ride, as [joules, seconds].
+  rideErrors?: Record<string, [number, number]>;
+  // Area-specific calibrations, when the rides cluster in several places.
+  areas?: AreaModel[];
+};
+export type Area = { id: string; center: [number, number]; rides: string[] };
+export type AreaModel = Area & {
+  model: Model | null;
+  // Held-out power error on this area's rides for each calibration.
+  sharedError: number;
+  areaError: number | null;
+  used: boolean;
 };
 export const gravity = 9.80665,
   efficiency = 0.975;
@@ -193,6 +205,7 @@ export function fit(
   if (!model) return null;
   const errors: number[] = [],
     timingErrors: number[] = [];
+  const rideErrors: Record<string, [number, number]> = {};
   const rides = new Set(rows.map((r) => r.ride));
   for (const id of rides) {
     const other = coefficients(
@@ -234,6 +247,7 @@ export function fit(
       }
     }
     errors.push(joules / seconds);
+    rideErrors[id] = [joules, seconds];
     if (actualClimbing > 0)
       timingErrors.push(Math.abs(predictedClimbing / actualClimbing - 1) * 100);
   }
@@ -247,7 +261,54 @@ export function fit(
     timingErrorPct: timingErrors.length
       ? timingErrors.reduce((a, b) => a + b, 0) / timingErrors.length
       : null,
+    rideErrors,
   };
+}
+// Fits the shared model and one per area with enough rides. An area model is
+// used only when its held-out error on the area's rides beats the shared
+// model's there; otherwise flat or sparse areas would get unstable fits.
+export const minimumAreaRides = 5;
+export function fitWithAreas(
+  rows: Window[],
+  mass: number,
+  fixedCrr: number,
+  areas: Area[] = [],
+): Model | null {
+  const shared = fit(rows, mass, fixedCrr);
+  if (!shared) return null;
+  const fitted: AreaModel[] = [];
+  for (const area of areas) {
+    const members = new Set(area.rides);
+    const areaRows = rows.filter((r) => members.has(r.ride));
+    const rideIds = [...new Set(areaRows.map((r) => r.ride))];
+    if (rideIds.length < minimumAreaRides) continue;
+    const errors = rideIds.flatMap((id) => {
+      const e = shared.rideErrors?.[id];
+      return e && e[1] ? [e[0] / e[1]] : [];
+    });
+    if (!errors.length) continue;
+    const sharedError = errors.reduce((a, b) => a + b, 0) / errors.length;
+    const model = fit(areaRows, mass, fixedCrr);
+    const areaError = model && model.heldOutRides >= 3 ? model.wattsError : null;
+    fitted.push({
+      ...area,
+      model,
+      sharedError,
+      areaError,
+      used: areaError != null && areaError < sharedError,
+    });
+  }
+  return fitted.length ? { ...shared, areas: fitted } : shared;
+}
+// The calibration for a location: a used area model within radiusKm of the
+// point, else the shared model.
+export function modelAt(model: Model, at?: { lat: number; lon: number }, radiusKm = 100) {
+  if (!at || !model.areas) return { model, area: undefined };
+  for (const area of model.areas) {
+    const near = distance({ lat: area.center[0], lon: area.center[1], z: 0, d: 0 }, { ...at, z: 0, d: 0 }) <= radiusKm * 1000;
+    if (near && area.used && area.model) return { model: area.model, area };
+  }
+  return { model, area: undefined };
 }
 const simulationStep = 1,
   minimumSpeed = 0.5,

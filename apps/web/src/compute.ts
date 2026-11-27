@@ -1,5 +1,7 @@
 import {
   calm,
+  modelAt,
+  type Area,
   type Model,
   simulate,
   watts,
@@ -13,6 +15,8 @@ export type FitInput = {
   mass: number;
   crr: number;
   rows: Window[];
+  // Places this bike is ridden regularly, for area-specific calibration.
+  areas?: Area[];
 };
 export type Plan = {
   course: PlannedCourse | null;
@@ -71,8 +75,11 @@ function segmentAdjustment(
 }
 
 export function calculate(bikes: Fitted[], job: Plan) {
-  return bikes.map(({ id, model }) => {
-    if (!model) return { id, model: null };
+  return bikes.map(({ id, model: bikeModel }) => {
+    if (!bikeModel) return { id, model: null };
+    // A course in an area with its own better calibration uses that model.
+    const start = job.course?.located ? job.course.points[0] : undefined;
+    const { model, area } = modelAt(bikeModel, start);
     const density = job.weather.length
       ? job.weather.reduce((sum, weather) => sum + weather.density, 0) / job.weather.length
       : calm.density;
@@ -81,7 +88,7 @@ export function calculate(bikes: Fitted[], job: Plan) {
       density,
     });
     const { course } = job;
-    if (!course) return { id, model, flat, seconds: null, range: null };
+    if (!course) return { id, model: bikeModel, flat, seconds: null, range: null };
     const { factor, historyEfforts } = segmentAdjustment(
       course,
       model,
@@ -98,7 +105,8 @@ export function calculate(bikes: Fitted[], job: Plan) {
         : null;
     return {
       id,
-      model,
+      model: bikeModel,
+      area,
       seconds: time(job.power),
       historyEfforts,
       range,

@@ -87,3 +87,29 @@ test("analysis uses sections by default and they need no review", async () => {
   ).windows;
   assert.deepEqual(lapWindows.map((w) => w.label), ["Lap 1"]);
 });
+
+test("a climb ridden on far too little power flags the whole ride", async () => {
+  const streams = ride();
+  // 30 W up the 4% climb at 5 m/s: gravity alone needs ~100 W for 50 kg.
+  streams.watts!.data = streams.watts!.data.map((p, i) => (i > 200 && i <= 400 ? 30 : p));
+  const { windows, issue } = await analyzeRide(
+    { id: "9", date: "2026-06-01T10:00:00Z", group: false },
+    { streams },
+    {},
+    async () => calm,
+  );
+  const climb = windows.find((w) => w.grade > 0.02)!;
+  const flat = windows.find((w) => w.grade < 0.01)!;
+  assert.ok(climb.flags.includes("Power too low for this climb"));
+  assert.ok(flat.flags.includes("Power on this ride looks unreliable"));
+  assert.match(issue!, /e-bike/);
+  assert.ok(!windows.some((w) => included(w, {})));
+});
+
+test("hairpin climbs on implausible power are caught without sections", async () => {
+  const { impossibleClimb } = await import("../apps/web/src/streams.ts");
+  const streams = ride();
+  assert.equal(impossibleClimb(streams), false);
+  streams.watts!.data = streams.watts!.data.map((p, i) => (i > 200 && i <= 400 ? 30 : p));
+  assert.equal(impossibleClimb(streams), true);
+});
