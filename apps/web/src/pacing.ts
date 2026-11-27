@@ -27,16 +27,25 @@ export function ridePacing(s: Streams): PacingStats | undefined {
     seconds: new Array(pacingEdges.length + 1).fill(0),
     relative: new Array(pacingEdges.length + 1).fill(0),
   };
+  const v = s.velocity_smooth?.data,
+    descending: number[] = [];
   let lo = 0,
     hi = 0;
   for (let i = 1; i < t.length; i++) {
     while (lo < i && d[i] - d[lo] > 50) lo++;
     while (hi < t.length - 1 && d[hi] - d[i] < 50) hi++;
     if (!use(i) || d[hi] - d[lo] < 50) continue;
-    const bin = pacingBin((z[hi] - z[lo]) / (d[hi] - d[lo])),
+    const grade = (z[hi] - z[lo]) / (d[hi] - d[lo]),
+      bin = pacingBin(grade),
       dt = t[i] - t[i - 1];
+    if (grade < -0.04 && v && Number.isFinite(v[i])) descending.push(v[i]);
     stats.seconds[bin] += dt;
     stats.relative[bin] += (Math.max(0, p[i]) / mean) * dt;
+  }
+  // Two minutes of steep descending give a usable top speed for this ride.
+  if (descending.length >= 120) {
+    descending.sort((a, b) => a - b);
+    stats.topSpeeds = [descending[Math.floor(0.95 * (descending.length - 1))]];
   }
   return stats;
 }

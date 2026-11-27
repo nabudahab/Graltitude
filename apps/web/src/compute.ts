@@ -3,6 +3,7 @@ import {
   modelAt,
   pacingFrom,
   simulatePaced,
+  topSpeedFrom,
   type Area,
   type Pacing,
   type PacingStats,
@@ -59,6 +60,7 @@ function segmentAdjustment(
   weather: Weather[],
   observations: SegmentObservation[],
   pacing?: Pacing,
+  topSpeed?: number,
 ) {
   // A comparable effort has four times the weight of the unadjusted model.
   // Compare each observed time at its own watts and weather before transferring
@@ -70,7 +72,7 @@ function segmentAdjustment(
     if (effort.segment !== course.stravaId) continue;
     const weight = weatherWeight(weather, effort.weather);
     if (!(weight > 0)) continue;
-    const predicted = simulatePaced(course, model, effort.watts, effort.weather, pacing);
+    const predicted = simulatePaced(course, model, effort.watts, effort.weather, pacing, topSpeed);
     const ratio = effort.seconds / predicted;
     // Discard large discrepancies that can come from braking, pacing or GPS.
     if (!(ratio >= 0.65 && ratio <= 1.5)) continue;
@@ -98,14 +100,16 @@ export function calculate(bikes: Fitted[], job: Plan) {
     if (!course) return { id, model: bikeModel, flat, seconds: null, range: null };
     // Power is redistributed over grades the way this rider usually paces.
     const pacing = pacingFrom(job.pacing?.[id]);
+    const topSpeed = topSpeedFrom(job.pacing?.[id]);
     const { factor, historyEfforts } = segmentAdjustment(
       course,
       model,
       job.weather,
       job.segmentHistory?.[id] ?? [],
       pacing,
+      topSpeed,
     );
-    const time = (p: number) => simulatePaced(course, model, p, job.weather, pacing) * factor;
+    const time = (p: number) => simulatePaced(course, model, p, job.weather, pacing, topSpeed) * factor;
     const range =
       model.heldOutRides >= 2
         ? [

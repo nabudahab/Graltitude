@@ -185,3 +185,19 @@ test("pacing redistributes power without changing its time average", async () =>
   const pace = (g: number) => (g > 0.01 ? 1.4 : g < -0.01 ? 0.4 : 1);
   assert.ok(simulatePaced(rollers, model, 220, [calm], pace) < simulate(rollers, model, 220));
 });
+
+test("corners and a rider's top speed slow descents", async () => {
+  const { topSpeedFrom } = await import("../packages/physics/index.ts");
+  // 1 km at -8%, straight versus zig-zagging every 50 m.
+  const descent = (zigzag: boolean) => ({
+    name: "Descent", located: true,
+    points: Array.from({ length: 21 }, (_, i) => ({
+      lat: 45 + i * 0.00045, lon: 7 + (zigzag && i % 2 ? 0.0004 : 0), d: i * 50, z: 200 - i * 4,
+    })),
+  });
+  const straight = simulate(descent(false), model, 150);
+  assert.ok(simulate(descent(true), model, 150) > straight * 1.2);
+  assert.ok(simulate(descent(false), model, 150, [calm], { topSpeed: 40 / 3.6 }) > straight);
+  assert.equal(topSpeedFrom({ seconds: [], relative: [], topSpeeds: [15, 14] }), undefined);
+  assert.equal(topSpeedFrom({ seconds: [], relative: [], topSpeeds: [15, 14, 16.5] }), 15);
+});

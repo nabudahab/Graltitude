@@ -325,18 +325,38 @@ const simulationStep = 1,
   brakingSpeed = 60 / 3.6;
 // Power multiplier by grade: how a rider redistributes effort over terrain.
 export type Pacing = (grade: number) => number;
+// Sideways acceleration riders accept through corners (m/s²); held-out
+// segment times favoured a cautious value over sporty 2.5–4 m/s².
+export const cornerAcceleration = 1.5;
+export type SimulationOptions = {
+  pacing?: Pacing;
+  // Receives the time-weighted sum of pacing multipliers.
+  usage?: { weighted: number };
+  // The rider's top descending speed (m/s); defaults to 60 km/h.
+  topSpeed?: number;
+};
 export function simulate(
   course: Course,
   model: Model,
   power: number,
   weather: Weather[] = [calm],
-  pacing?: Pacing,
-  // Receives the time-weighted sum of pacing multipliers.
-  usage?: { weighted: number },
+  { pacing, usage, topSpeed = brakingSpeed }: SimulationOptions = {},
 ) {
   let seconds = 0,
     v: number | undefined;
   const effectiveMass = model.mass + wheelInertiaMass;
+  // Corner speed limit at each point from the heading change over the mean
+  // point spacing: v ≤ √(a / curvature).
+  const caps = course.points.map((b, i) => {
+    if (i === 0 || i + 1 >= course.points.length) return topSpeed;
+    const a = course.points[i - 1],
+      c = course.points[i + 1];
+    const turn = Math.abs(((bearing(b, c) - bearing(a, b) + 540) % 360) - 180) * radians,
+      span = (c.d - a.d) / 2;
+    return turn > 0.05 && span > 0
+      ? Math.min(topSpeed, Math.max(minimumSpeed, Math.sqrt((cornerAcceleration * span) / turn)))
+      : topSpeed;
+  });
   for (let i = 1; i < course.points.length; i++) {
     const a = course.points[i - 1],
       b = course.points[i],
@@ -351,6 +371,7 @@ export function simulate(
           Math.floor(((i - 1) * weather.length) / (course.points.length - 1)),
         )
       ] ?? calm;
+    const limit = Math.min(caps[i - 1], caps[i]);
     const factor = pacing ? pacing(slope) : 1,
       p = power * factor,
       before = seconds;
@@ -358,7 +379,7 @@ export function simulate(
       minimumSpeed,
       steadySpeed(model.mass, model.cda, model.crr, p, slope, heading, w),
     );
-    v ??= target;
+    v ??= Math.min(target, limit);
     const steps = Math.ceil(ds / simulationStep),
       step = ds / steps;
     for (let j = 0; j < steps; j++) {
@@ -375,7 +396,7 @@ export function simulate(
         Math.max(0, v * v + (2 * force * step) / effectiveMass),
       );
       const next = Math.min(
-        brakingSpeed,
+        limit,
         Math.min(Math.max(v, target), Math.max(Math.min(v, target), speed)),
       );
       seconds += (2 * step) / (v + next);
@@ -393,13 +414,14 @@ export function simulatePaced(
   power: number,
   weather: Weather[] = [calm],
   pacing?: Pacing,
+  topSpeed?: number,
 ) {
-  if (!pacing) return simulate(course, model, power, weather);
+  if (!pacing) return simulate(course, model, power, weather, { topSpeed });
   let scale = 1,
     seconds = 0;
   for (let k = 0; k < 4; k++) {
     const usage = { weighted: 0 };
-    seconds = simulate(course, model, power * scale, weather, pacing, usage);
+    seconds = simulate(course, model, power * scale, weather, { pacing, usage, topSpeed });
     const mean = usage.weighted / seconds;
     if (!(mean > 0)) break;
     scale = 1 / mean;
@@ -410,14 +432,26 @@ export function simulatePaced(
 export const pacingEdges = [-0.08, -0.05, -0.03, -0.015, -0.005, 0.005, 0.015, 0.03, 0.05, 0.08];
 // Per bin: seconds ridden and the time integral of power relative to the
 // ride's average.
-export type PacingStats = { seconds: number[]; relative: number[] };
+export type PacingStats = {
+  seconds: number[];
+  relative: number[];
+  // Per ride: 95th percentile speed on descents steeper than 4% (m/s).
+  topSpeeds?: number[];
+};
 export const pacingBin = (grade: number) => pacingEdges.filter((e) => grade >= e).length;
 export function addPacing(a: PacingStats | undefined, b: PacingStats): PacingStats {
-  if (!a) return { seconds: [...b.seconds], relative: [...b.relative] };
+  if (!a) return { seconds: [...b.seconds], relative: [...b.relative], topSpeeds: [...(b.topSpeeds ?? [])] };
   return {
     seconds: a.seconds.map((x, i) => x + b.seconds[i]),
     relative: a.relative.map((x, i) => x + b.relative[i]),
+    topSpeeds: [...(a.topSpeeds ?? []), ...(b.topSpeeds ?? [])],
   };
+}
+// Typical top descending speed: the median over rides, once three rides
+// include enough steep descending.
+export function topSpeedFrom(stats: PacingStats | undefined) {
+  const speeds = [...(stats?.topSpeeds ?? [])].sort((a, b) => a - b);
+  return speeds.length >= 3 ? speeds[speeds.length >> 1] : undefined;
 }
 // A step curve; bins with little riding stay at 1.
 export function pacingFrom(stats: PacingStats | undefined, minSeconds = 600): Pacing | undefined {
