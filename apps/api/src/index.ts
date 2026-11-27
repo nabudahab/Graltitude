@@ -253,10 +253,16 @@ async function route(req: Request, e: Env, appUrl: string, basePath: string): Pr
       )
       .run();
   }
+  // Strava read-limit usage ("15-minute,daily") from the latest response.
+  let rateLimit: { usage: string; limit: string } | undefined;
   async function strava<T>(suffix: string): Promise<T> {
     const r = await fetch("https://www.strava.com/api/v3" + suffix, {
       headers: { Authorization: "Bearer " + creds.access },
     });
+    const usage = (name: string) =>
+      r.headers.get("X-ReadRateLimit-" + name) ??
+      r.headers.get("X-RateLimit-" + name);
+    if (usage("Usage")) rateLimit = { usage: usage("Usage")!, limit: usage("Limit") ?? "" };
     if (!r.ok)
       fail(
         r.status,
@@ -278,15 +284,26 @@ async function route(req: Request, e: Env, appUrl: string, basePath: string): Pr
       sport_type: string;
       device_watts?: boolean;
     };
+    // Cursor mode pages back through the whole history with ?before=<epoch>.
+    // The legacy ?page= mode keeps the old 90-day, 10-page contract.
+    const legacy = u.searchParams.has("page");
     const page = Number(u.searchParams.get("page") ?? 1);
-    if (!Number.isInteger(page) || page < 1 || page > 10)
+    if (legacy && (!Number.isInteger(page) || page < 1 || page > 10))
       fail(400, "Invalid page.");
+    const before = u.searchParams.get("before");
+    if (before !== null && !/^[1-9]\d{0,10}$/.test(before))
+      fail(400, "Invalid cursor.");
+    const perPage = legacy ? 50 : 200;
     const all = await strava<Summary[]>(
-      "/athlete/activities?per_page=50&page=" +
-        page +
-        "&after=" +
-        (now() - 90 * 86400),
+      legacy
+        ? "/athlete/activities?per_page=50&page=" +
+            page +
+            "&after=" +
+            (now() - 90 * 86400)
+        : "/athlete/activities?per_page=200" +
+            (before ? "&before=" + before : ""),
     );
+    const usage = rateLimit;
     const rides = all
       .filter(
         (a) =>
@@ -312,8 +329,14 @@ async function route(req: Request, e: Env, appUrl: string, basePath: string): Pr
     // Resolve equipment observed on this athlete's own rides. Keep ID labels
     // when a page contains more gear than we can look up within the request budget.
     const gear: Record<string, string> = {};
+    // Clients send gear they already named so later pages skip those lookups.
+    const known = new Set((u.searchParams.get("known") ?? "").split(","));
     const ids = [
-      ...new Set(rides.map((r) => r.bike).filter((id) => /^b\d+$/.test(id))),
+      ...new Set(
+        rides
+          .map((r) => r.bike)
+          .filter((id) => /^b\d+$/.test(id) && !known.has(id)),
+      ),
     ].slice(0, 15);
     for (const gearId of ids) {
       try {
@@ -322,11 +345,18 @@ async function route(req: Request, e: Env, appUrl: string, basePath: string): Pr
         if (err instanceof Response && err.status === 429) break;
       }
     }
+    const oldest = all.at(-1)?.start_date;
     return json({
       athlete: session.athlete,
-      more: page < 10 && all.length === 50,
+      more: (!legacy || page < 10) && all.length === perPage,
       rides,
       gear,
+      ...(legacy
+        ? {}
+        : {
+            next: oldest ? Math.floor(Date.parse(oldest) / 1000) : null,
+            usage,
+          }),
     });
   }
   const ride = path.match(/^\/rides\/(\d+)(\/segment-efforts)?$/);

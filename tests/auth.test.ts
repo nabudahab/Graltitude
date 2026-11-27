@@ -208,6 +208,48 @@ test("Strava session lifecycle", async (t) => {
     });
     assert.deepEqual(paths, ["/api/v3/activities/99", "/api/v3/activities/12"]);
   });
+  await t.test("cursor pages walk back through history without a page cap", async (t) => {
+    const activity = { id: 1, sport_type: "Ride", gear_id: "b3", device_watts: true };
+    const seen: URL[] = [];
+    t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      seen.push(url);
+      if (url.pathname.endsWith("/gear/b4")) return Response.json({ name: "Gravel" });
+      if (url.searchParams.get("before") === "1500000000")
+        return new Response("{}", { status: 429 });
+      const full = !url.searchParams.has("before");
+      return Response.json(
+        full
+          ? Array.from({ length: 200 }, (_, i) => ({
+              ...activity, id: i + 1, start_date: new Date(Date.UTC(2020, 0, 200 - i)).toISOString(),
+            }))
+          : [{ ...activity, id: 900, gear_id: "b4", start_date: "2010-05-01T08:00:00Z" },
+             { ...activity, id: 901, start_date: "2010-04-01T08:00:00Z" }],
+        { headers: { "X-ReadRateLimit-Usage": "12,40", "X-ReadRateLimit-Limit": "100,1000" } },
+      );
+    });
+    const first = await (await call("/rides?known=b3", { headers })).json() as {
+      more: boolean; next: number; rides: unknown[]; gear: object; usage: object;
+    };
+    assert.equal(seen[0].searchParams.get("per_page"), "200");
+    assert.equal(seen[0].searchParams.has("after"), false);
+    assert.equal(first.rides.length, 200);
+    assert.equal(first.more, true);
+    assert.equal(first.next, Date.UTC(2020, 0, 1) / 1000);
+    assert.deepEqual(first.gear, {});
+    assert.deepEqual(first.usage, { usage: "12,40", limit: "100,1000" });
+    const older = await (await call("/rides?before=" + first.next + "&known=b3", { headers })).json() as {
+      more: boolean; next: number; gear: object;
+    };
+    assert.equal(seen[1].searchParams.get("before"), String(first.next));
+    assert.deepEqual(older.gear, { b4: "Gravel" });
+    assert.equal(older.more, false);
+    assert.equal(older.next, Date.parse("2010-04-01T08:00:00Z") / 1000);
+    assert.equal((await call("/rides?before=abc", { headers })).status, 400);
+    const limited = await call("/rides?before=1500000000", { headers });
+    assert.equal(limited.status, 429);
+    assert.match(((await limited.json()) as { error: string }).error, /rate limit/);
+  });
   await t.test("ride pages filter before gear lookups and paginate raw activities", async (t) => {
     const activity = { id: 1, sport_type: "Ride", gear_id: "b3", average_watts: 190 };
     const calls: string[] = [];
