@@ -22,6 +22,8 @@ export type Window = {
   // Mean wheel-power terms over modeled samples. Rolling and load are per kg.
   terms?: { aero: number; rolling: number; load: number };
   legacyChoiceIds?: string[];
+  // Strava segment this window follows, when it was chosen from an effort.
+  segment?: string;
   steadyClimb?: boolean;
   speed: number;
   grade: number;

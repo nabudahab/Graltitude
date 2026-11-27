@@ -103,6 +103,10 @@ test("Strava session lifecycle", async (t) => {
       return Response.json({
         athlete: { id: 7 },
         device_watts: true,
+        segment_efforts: [
+          { name: "Hill", segment: { id: 21 }, start_index: 10, end_index: 60 },
+          { name: "Broken", segment: { id: 22 }, start_index: "x", end_index: 60 },
+        ],
         laps: [
           {
             name: "Warm-up",
@@ -162,6 +166,7 @@ test("Strava session lifecycle", async (t) => {
   assert.equal(rides.rides[0].bike, "b2");
   const streams = { watts: { data: [200, 210] } };
   assert.deepEqual(await (await call("/rides/12", { headers })).json(), {
+    efforts: [{ segment: "21", name: "Hill", start: 10, end: 60 }],
     streams,
     laps: [{ name: "Warm-up", number: 1, start: 0, end: 73, measured: true }],
   });

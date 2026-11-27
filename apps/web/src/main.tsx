@@ -32,6 +32,8 @@ type Prefs = {
   mass: Record<string, number>;
   crr: Record<string, number>;
   extra: Bike[];
+  // Calibrate on recorded laps instead of automatically found steady sections.
+  laps?: boolean;
 };
 const blank = (): Prefs => ({
   choices: {},
@@ -185,7 +187,9 @@ function App() {
   const cancelPaging = useRef(false);
   const engine = useRef<Worker | null>(null),
     busyRef = useRef(false),
-    ridesWithoutPower = useRef(new Set<string>());
+    ridesWithoutPower = useRef(new Set<string>()),
+    // Strava segment → analyzed rides that include an effort on it.
+    segmentRides = useRef(new Map<string, Set<string>>());
   const allBikes = useMemo(
     () => [...bikes, ...prefs.extra],
     [bikes, prefs.extra],
@@ -409,13 +413,23 @@ function App() {
   async function analyze(r: Ride) {
     setStatus("Reviewing " + r.name + "…");
     const data = await api<RideDetail>("/rides/" + r.id);
+    for (const effort of data.efforts ?? []) {
+      const seen = segmentRides.current.get(effort.segment) ?? new Set<string>();
+      segmentRides.current.set(effort.segment, seen.add(r.id));
+    }
     if (data.eligible === false) {
       ridesWithoutPower.current.add(r.id);
       setRides((prev) => prev.filter((x) => x.id !== r.id));
       setStatus(r.name + " was excluded because measured power is unavailable.");
       return;
     }
-    const analysis = await analyzeRide(r, data, prefs.choices);
+    const repeats = Object.fromEntries(
+      [...segmentRides.current].map(([segment, seen]) => [segment, seen.size]),
+    );
+    const analysis = await analyzeRide(r, data, prefs.choices, undefined, {
+      mode: prefs.laps ? "laps" : "sections",
+      repeats,
+    });
     setRides((prev) =>
       prev.map((x) => (x.id === r.id ? { ...x, ...analysis } : x)),
     );
@@ -642,6 +656,24 @@ function App() {
                   </small>
                 </div>
                 {live && (
+                  <>
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={!!prefs.laps}
+                      onChange={(e) => {
+                        const laps = e.target.checked;
+                        setPrefs((p) => ({ ...p, laps }));
+                        // Re-analysis is needed to switch window types.
+                        if (apiBase)
+                          setRides((old) =>
+                            old.map((r) => ({ ...r, windows: [], issue: undefined })),
+                          );
+                      }}
+                    />
+                    Use recorded laps instead of steady sections (for planned
+                    field tests)
+                  </label>
                   <div className="actions">
                     <button
                       disabled={busy || !pendingRides.length}
@@ -657,6 +689,7 @@ function App() {
                       Refresh list
                     </button>
                   </div>
+                  </>
                 )}
                 {!shown.length && (
                   <p className="empty">
@@ -762,7 +795,13 @@ function App() {
                                 onChange={(e) => include([w], e.target.checked)}
                               />
                               <span>
-                                {w.label} · {Math.round(w.watts)} W avg ·{" "}
+                                {w.label}
+                                {w.segment &&
+                                  (segmentRides.current.get(w.segment)?.size ?? 0) > 1 &&
+                                  " · ridden " +
+                                    segmentRides.current.get(w.segment)!.size +
+                                    "×"}{" "}
+                                · {Math.round(w.watts)} W avg ·{" "}
                                 {(w.grade * 100).toFixed(1)}% avg grade
                                 <small>
                                   {w.flags.length > 0 &&

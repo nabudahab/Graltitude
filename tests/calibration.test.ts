@@ -1,10 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  analyzeRide,
+  analyzeRide as analyzeAny,
   included,
   type Streams,
 } from "../apps/web/src/streams.ts";
+
+// These tests cover lap and whole-ride handling; sections.test.ts covers the
+// default steady-section mode.
+const analyzeRide = (...[ride, detail, choices, lookup]: Parameters<typeof analyzeAny>) =>
+  analyzeAny(ride, detail, choices, lookup, { mode: "laps" });
 import { calm, efficiency, fit, watts } from "../packages/physics/index.ts";
 
 const ride = { id: "12", date: "2026-06-01T10:00:00Z", group: false };

@@ -9,6 +9,7 @@ import {
   type Window,
 } from "../../../packages/physics/index.ts";
 import { weatherAt } from "./weather.ts";
+import { findSections, type EffortRef } from "./sections.ts";
 
 type Stream<T> = { data: T[]; original_size?: number };
 export type Streams = Partial<
@@ -27,7 +28,21 @@ export type Lap = {
   end: number;
   measured?: boolean;
 };
-export type RideDetail = { eligible?: boolean; streams?: Streams; laps?: Lap[]; issue?: string };
+export type RideDetail = {
+  eligible?: boolean;
+  streams?: Streams;
+  laps?: Lap[];
+  efforts?: EffortRef[];
+  issue?: string;
+};
+export type AnalysisOptions = {
+  // "sections" (default) calibrates on steady sections found in the ride and
+  // falls back to laps when there are none; "laps" uses the recorded laps.
+  // Held-out tests on real rides favoured sections even when laps existed.
+  mode?: "laps" | "sections";
+  // Times each Strava segment appears across analyzed rides.
+  repeats?: Record<string, number>;
+};
 type Analysis = Pick<Ride, "windows" | "issue">;
 
 export function previouslyExcluded(
@@ -99,6 +114,7 @@ export async function analyzeRide(
   detail: RideDetail,
   choices: Record<string, boolean>,
   lookupWeather = weatherAt,
+  options: AnalysisOptions = {},
 ): Promise<Analysis> {
   const windows: Window[] = [];
   const streams = detail.streams;
@@ -136,10 +152,33 @@ export async function analyzeRide(
       };
   }
   const last = time.length - 1;
+  const notes = new Set<string>();
+  const sections =
+    (options.mode ?? "sections") === "sections"
+      ? findSections(streams, detail.efforts, options.repeats)
+      : [];
+  if (sections.length) {
+    for (const section of sections) {
+      const result = await summarizeUnit(ride, streams, time, section.start, section.end, lookupWeather);
+      if (typeof result === "string") {
+        notes.add(section.label + " — " + result);
+        continue;
+      }
+      windows.push({
+        ...result,
+        ride: ride.id,
+        id: ride.id + ":section:" + section.start + "-" + section.end,
+        label: section.label,
+        ...(section.segment ? { segment: section.segment } : {}),
+      });
+    }
+    if (windows.length) return { windows, issue: [...notes].join(" ") || undefined };
+  }
+  if (options.mode !== "laps")
+    notes.add("No steady sections found (straight, constant-grade stretches of a minute or more with steady pedalling), so the recorded laps are shown.");
   const hasLaps = !!detail.laps?.length;
   const ranges = hasLaps ? detail.laps! : [{ start: 0, end: last }];
   const excluded = legacyExclusions(ride.id, choices, time);
-  const notes = new Set<string>();
   let previousEnd = -1;
   for (const [index, lap] of ranges.entries()) {
     const lapLabel = "Lap " + (lap.number ?? index + 1);

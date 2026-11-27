@@ -375,6 +375,7 @@ async function route(req: Request, e: Env, appUrl: string, basePath: string): Pr
       device_watts?: boolean;
       laps?: StravaLap[];
       segment_efforts?: {
+        name?: string;
         segment?: { id: number };
         device_watts?: boolean;
         average_watts: number;
@@ -440,7 +441,15 @@ async function route(req: Request, e: Env, appUrl: string, basePath: string): Pr
       return json({ eligible: false, issue: "No measured power stream" });
     const laps = meta.laps ?? (await strava<StravaLap[]>(prefix + "/laps"));
     if (!Array.isArray(laps)) fail(502, "Strava returned unreadable lap data.");
+    // Segment efforts come with the activity; the client scores them as
+    // candidate calibration sections.
+    const efforts = (meta.segment_efforts ?? []).flatMap((e) =>
+      e?.segment?.id && Number.isInteger(e.start_index) && Number.isInteger(e.end_index)
+        ? [{ segment: String(e.segment.id), name: e.name, start: e.start_index, end: e.end_index }]
+        : [],
+    );
     return json({
+      ...(efforts.length ? { efforts } : {}),
       streams,
       laps: laps.map((lap) => ({
         name: lap?.name,
