@@ -236,13 +236,20 @@ export function fit(
       : null,
   };
 }
+// Equivalent translational mass of rotating wheels (kg).
+export const wheelInertiaMass = 1.2;
+const simulationStep = 1,
+  minimumSpeed = 0.5,
+  brakingSpeed = 60 / 3.6;
 export function simulate(
   course: Course,
   model: Model,
   power: number,
   weather: Weather[] = [calm],
 ) {
-  let seconds = 0;
+  let seconds = 0,
+    v: number | undefined;
+  const effectiveMass = model.mass + wheelInertiaMass;
   for (let i = 1; i < course.points.length; i++) {
     const a = course.points[i - 1],
       b = course.points[i],
@@ -256,10 +263,34 @@ export function simulate(
           weather.length - 1,
           Math.floor(((i - 1) * weather.length) / (course.points.length - 1)),
         )
-      ];
-    seconds +=
-      ds /
-      steadySpeed(model.mass, model.cda, model.crr, power, slope, heading, w);
+      ] ?? calm;
+    const target = Math.max(
+      minimumSpeed,
+      steadySpeed(model.mass, model.cda, model.crr, power, slope, heading, w),
+    );
+    v ??= target;
+    const steps = Math.ceil(ds / simulationStep),
+      step = ds / steps;
+    for (let j = 0; j < steps; j++) {
+      if (Math.abs(v - target) < 1e-6) {
+        seconds += ((steps - j) * step) / v;
+        break;
+      }
+      const force =
+        ((power - watts(v, slope, model.mass, model.cda, model.crr, heading, w)) *
+          efficiency) / v;
+      // Work over distance changes kinetic energy. Bound the explicit step
+      // by the local equilibrium to prevent oscillation on slow climbs.
+      const speed = Math.sqrt(
+        Math.max(0, v * v + (2 * force * step) / effectiveMass),
+      );
+      const next = Math.min(
+        brakingSpeed,
+        Math.min(Math.max(v, target), Math.max(Math.min(v, target), speed)),
+      );
+      seconds += (2 * step) / (v + next);
+      v = next;
+    }
   }
   return seconds;
 }
