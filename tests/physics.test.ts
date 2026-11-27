@@ -163,3 +163,25 @@ test("wheel inertia affects only kinetic work in fit and validation", () => {
   assert.ok(Math.abs(result.crr - crr) < 1e-8);
   assert.ok(result.wattsError < 1e-7);
 });
+
+test("pacing redistributes power without changing its time average", async () => {
+  const { simulatePaced, pacingFrom, pacingEdges } = await import("../packages/physics/index.ts");
+  const climb = {
+    name: "Climb", located: true,
+    points: [
+      { lat: 45, lon: 7, z: 100, d: 0 },
+      { lat: 45.01, lon: 7, z: 160, d: 1000 },
+    ],
+  };
+  // A uniform curve changes nothing.
+  const flat = { seconds: pacingEdges.map(() => 1000).concat(1000), relative: pacingEdges.map(() => 1300).concat(1300) };
+  assert.ok(Math.abs(simulatePaced(climb, model, 250, [calm], pacingFrom(flat)) - simulate(climb, model, 250)) < 0.01);
+  // Pushing harder uphill and easing downhill is faster over rollers at the
+  // same average power.
+  const rollers = {
+    name: "Rollers", located: true,
+    points: Array.from({ length: 21 }, (_, i) => ({ lat: 45 + i * 0.0018, lon: 7, d: i * 200, z: 100 + (i % 2) * 10 })),
+  };
+  const pace = (g: number) => (g > 0.01 ? 1.4 : g < -0.01 ? 0.4 : 1);
+  assert.ok(simulatePaced(rollers, model, 220, [calm], pace) < simulate(rollers, model, 220));
+});

@@ -47,6 +47,8 @@ export type Ride = {
   start?: [number, number];
   windows: Window[];
   issue?: string;
+  // How power varied with grade on this ride, for pacing-aware predictions.
+  pacing?: PacingStats;
 };
 export type Bike = { id: string; name: string; mass: number };
 export type Model = {
@@ -321,11 +323,16 @@ export function modelAt(model: Model, at?: { lat: number; lon: number }, radiusK
 const simulationStep = 1,
   minimumSpeed = 0.5,
   brakingSpeed = 60 / 3.6;
+// Power multiplier by grade: how a rider redistributes effort over terrain.
+export type Pacing = (grade: number) => number;
 export function simulate(
   course: Course,
   model: Model,
   power: number,
   weather: Weather[] = [calm],
+  pacing?: Pacing,
+  // Receives the time-weighted sum of pacing multipliers.
+  usage?: { weighted: number },
 ) {
   let seconds = 0,
     v: number | undefined;
@@ -344,9 +351,12 @@ export function simulate(
           Math.floor(((i - 1) * weather.length) / (course.points.length - 1)),
         )
       ] ?? calm;
+    const factor = pacing ? pacing(slope) : 1,
+      p = power * factor,
+      before = seconds;
     const target = Math.max(
       minimumSpeed,
-      steadySpeed(model.mass, model.cda, model.crr, power, slope, heading, w),
+      steadySpeed(model.mass, model.cda, model.crr, p, slope, heading, w),
     );
     v ??= target;
     const steps = Math.ceil(ds / simulationStep),
@@ -357,7 +367,7 @@ export function simulate(
         break;
       }
       const force =
-        ((power - watts(v, slope, model.mass, model.cda, model.crr, heading, w)) *
+        ((p - watts(v, slope, model.mass, model.cda, model.crr, heading, w)) *
           efficiency) / v;
       // Work over distance changes kinetic energy. Bound the explicit step
       // by the local equilibrium to prevent oscillation on slow climbs.
@@ -371,6 +381,47 @@ export function simulate(
       seconds += (2 * step) / (v + next);
       v = next;
     }
+    if (usage) usage.weighted += factor * (seconds - before);
   }
   return seconds;
+}
+// Simulates with pacing while holding time-averaged power at `power`, so the
+// curve only redistributes effort between climbs, flats and descents.
+export function simulatePaced(
+  course: Course,
+  model: Model,
+  power: number,
+  weather: Weather[] = [calm],
+  pacing?: Pacing,
+) {
+  if (!pacing) return simulate(course, model, power, weather);
+  let scale = 1,
+    seconds = 0;
+  for (let k = 0; k < 4; k++) {
+    const usage = { weighted: 0 };
+    seconds = simulate(course, model, power * scale, weather, pacing, usage);
+    const mean = usage.weighted / seconds;
+    if (!(mean > 0)) break;
+    scale = 1 / mean;
+  }
+  return seconds;
+}
+// Grade bin edges for pacing curves.
+export const pacingEdges = [-0.08, -0.05, -0.03, -0.015, -0.005, 0.005, 0.015, 0.03, 0.05, 0.08];
+// Per bin: seconds ridden and the time integral of power relative to the
+// ride's average.
+export type PacingStats = { seconds: number[]; relative: number[] };
+export const pacingBin = (grade: number) => pacingEdges.filter((e) => grade >= e).length;
+export function addPacing(a: PacingStats | undefined, b: PacingStats): PacingStats {
+  if (!a) return { seconds: [...b.seconds], relative: [...b.relative] };
+  return {
+    seconds: a.seconds.map((x, i) => x + b.seconds[i]),
+    relative: a.relative.map((x, i) => x + b.relative[i]),
+  };
+}
+// A step curve; bins with little riding stay at 1.
+export function pacingFrom(stats: PacingStats | undefined, minSeconds = 600): Pacing | undefined {
+  if (!stats) return undefined;
+  const curve = stats.seconds.map((t, i) => (t >= minSeconds ? stats.relative[i] / t : 1));
+  return (grade) => Math.max(0.05, curve[pacingBin(grade)]);
 }

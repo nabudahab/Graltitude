@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  addPacing,
   calm,
   type Bike,
   type Course,
+  type PacingStats,
   type Ride,
   type Weather,
   type Window,
@@ -203,6 +205,16 @@ function App() {
     () => markAway(loadedRides, (r) => prefs.assign[r.id] ?? r.bike),
     [loadedRides, prefs.assign],
   );
+  // Each bike's power-by-grade habits, summed over its analyzed rides.
+  const pacingByBike = useMemo(() => {
+    const byBike: Record<string, PacingStats> = {};
+    for (const r of loadedRides) {
+      if (!r.pacing) continue;
+      const bike = prefs.assign[r.id] ?? r.bike;
+      byBike[bike] = addPacing(byBike[bike], r.pacing);
+    }
+    return byBike;
+  }, [loadedRides, prefs.assign]);
   // Places each bike is ridden regularly, for area-specific calibration.
   const areas = useMemo(
     () => findAreas(loadedRides, (r) => prefs.assign[r.id] ?? r.bike),
@@ -276,9 +288,9 @@ function App() {
   useEffect(() => {
     engine.current?.postMessage({
       type: "plan",
-      plan: { course, power, speed, weather, segmentHistory: historyByBike },
+      plan: { course, power, speed, weather, segmentHistory: historyByBike, pacing: pacingByBike },
     });
-  }, [course, power, speed, weather, historyByBike]);
+  }, [course, power, speed, weather, historyByBike, pacingByBike]);
   async function run(fn: () => Promise<void>) {
     if (busyRef.current) return;
     busyRef.current = true;

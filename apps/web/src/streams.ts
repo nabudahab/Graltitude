@@ -13,6 +13,7 @@ import {
 import { weatherAt } from "./weather.ts";
 import { findSections, type EffortRef } from "./sections.ts";
 import { dropoutMask, dropoutSeconds } from "./dropouts.ts";
+import { ridePacing } from "./pacing.ts";
 
 type Stream<T> = { data: T[]; original_size?: number };
 export type Streams = Partial<
@@ -47,7 +48,7 @@ export type AnalysisOptions = {
   // Times each Strava segment appears across analyzed rides.
   repeats?: Record<string, number>;
 };
-type Analysis = Pick<Ride, "windows" | "issue">;
+type Analysis = Pick<Ride, "windows" | "issue" | "pacing">;
 
 export function previouslyExcluded(
   unit: Window,
@@ -294,8 +295,10 @@ function finish(windows: Window[], notes: Set<string>, streams?: Streams): Analy
     for (const w of windows)
       if (!w.flags.includes(impossiblePower)) w.flags.push(suspectRide);
     notes.add("Recorded power is too low for at least one climb even where the meter was sending data (motor assistance, a lift, or a meter reading low?).");
+    return { windows, issue: [...notes].join(" ") || undefined };
   }
-  return { windows, issue: [...notes].join(" ") || undefined };
+  const pacing = streams && ridePacing(streams);
+  return { windows, issue: [...notes].join(" ") || undefined, ...(pacing ? { pacing } : {}) };
 }
 
 async function summarizeUnit(
