@@ -1,4 +1,4 @@
-import type { Course, Point, Weather } from "../../../packages/physics/index";
+import { gravity, type Course, type Point, type Weather } from "../../../packages/physics/index.ts";
 type Hourly = {
   time: string[];
   wind_speed_10m: number[];
@@ -8,13 +8,9 @@ type Hourly = {
   surface_pressure: number[];
   precipitation: number[];
 };
-const cache = new Map<string, { data: Promise<Hourly>; expires: number }>();
-export async function weatherAt(
-  p: Point,
-  when: Date,
-  historical: boolean,
-): Promise<Weather> {
-  const day = when.toISOString().slice(0, 10);
+type Forecast = { hourly: Hourly; elevation?: number };
+const cache = new Map<string, { data: Promise<Forecast>; expires: number }>();
+function forecast(p: Point, day: string, historical: boolean) {
   const host = historical ? "historical-forecast-api" : "api";
   const url = new URL("https://" + host + ".open-meteo.com/v1/forecast");
   url.search = new URLSearchParams({
@@ -35,7 +31,7 @@ export async function weatherAt(
         .then(async (r) => {
           if (!r.ok)
             throw Error("Weather data unavailable for the selected date.");
-          return ((await r.json()) as { hourly: Hourly }).hourly;
+          return (await r.json()) as Forecast;
         })
         .catch((err) => {
           const entry = cache.get(key);
@@ -43,18 +39,51 @@ export async function weatherAt(
           throw err;
         }),
     });
-  const data = await cache.get(key)!.data;
-  const i = data.time.indexOf(when.toISOString().slice(0, 13) + ":00");
-  if (i < 0 || Object.values(data).some((v) => v[i] == null))
-    throw Error("Missing hourly weather.");
+  return cache.get(key)!.data;
+}
+
+export async function weatherAt(
+  p: Point,
+  when: Date,
+  historical: boolean,
+): Promise<Weather> {
+  const hour = Math.floor(when.getTime() / 3600000) * 3600000;
+  const fraction = (when.getTime() - hour) / 3600000;
+  async function sample(timestamp: number) {
+    const iso = new Date(timestamp).toISOString();
+    const { hourly: data, elevation } = await forecast(p, iso.slice(0, 10), historical);
+    const i = data.time.indexOf(iso.slice(0, 13) + ":00");
+    if (i < 0 || Object.values(data).some((v) => v[i] == null))
+      throw Error("Missing hourly weather.");
+    const angle = data.wind_direction_10m[i] * Math.PI / 180;
+    return {
+      u: data.wind_speed_10m[i] * Math.sin(angle),
+      v: data.wind_speed_10m[i] * Math.cos(angle),
+      gust: data.wind_gusts_10m[i],
+      temperature: data.temperature_2m[i] + 273.15,
+      pressure: data.surface_pressure[i] * 100,
+      elevation,
+      wet: data.precipitation[i] > 0.1,
+    };
+  }
+  const a = await sample(hour);
+  const b = fraction ? await sample(hour + 3600000) : a;
+  const lerp = (x: number, y: number) => x + (y - x) * fraction;
+  const u = lerp(a.u, b.u), v = lerp(a.v, b.v);
+  const temperature = lerp(a.temperature, b.temperature);
+  const pressure = lerp(a.pressure, b.pressure);
+  const elevation = a.elevation;
+  // Surface pressure is at the rounded coordinates' DEM elevation.
+  const corrected = Number.isFinite(p.z) && p.z >= -500 && p.z <= 9000 &&
+    elevation !== undefined && Number.isFinite(elevation)
+    ? pressure * Math.exp(-gravity * (p.z - elevation) / (287.05 * temperature))
+    : pressure;
   return {
-    wind: data.wind_speed_10m[i],
-    gust: data.wind_gusts_10m[i],
-    direction: data.wind_direction_10m[i],
-    density:
-      (data.surface_pressure[i] * 100) /
-      (287.05 * (273.15 + data.temperature_2m[i])),
-    wet: data.precipitation[i] > 0.1,
+    wind: Math.hypot(u, v),
+    gust: lerp(a.gust, b.gust),
+    direction: (Math.atan2(u, v) * 180 / Math.PI + 360) % 360,
+    density: corrected / (287.05 * temperature),
+    wet: a.wet,
   };
 }
 

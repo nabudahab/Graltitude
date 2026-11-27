@@ -76,3 +76,14 @@ test("prediction inverts measured power and responds to wind direction", () => {
     simulate(route, model, power, [{ ...calm, wind: 4, direction: 180 }]) < sec,
   );
 });
+test("aerodynamic power uses rider-height wind in both components", () => {
+  const speed = 10;
+  const wind = 4;
+  const reduced = wind * 0.65;
+  for (const direction of [0, 90, 180]) {
+    const angle = direction * Math.PI / 180;
+    const along = speed + reduced * Math.cos(angle);
+    const expected = 0.5 * calm.density * Math.hypot(along, reduced * Math.sin(angle)) * along * speed;
+    assert.ok(Math.abs(watts(speed, 0, 0, 1, 0, 0, { ...calm, wind, direction }) * 0.975 - expected) < 1e-9);
+  }
+});

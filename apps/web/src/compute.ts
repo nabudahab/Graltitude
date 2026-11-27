@@ -1,4 +1,5 @@
 import {
+  calm,
   type Model,
   simulate,
   watts,
@@ -72,7 +73,13 @@ function segmentAdjustment(
 export function calculate(bikes: Fitted[], job: Plan) {
   return bikes.map(({ id, model }) => {
     if (!model) return { id, model: null };
-    const flat = watts(job.speed / 3.6, 0, model.mass, model.cda, model.crr);
+    const density = job.weather.length
+      ? job.weather.reduce((sum, weather) => sum + weather.density, 0) / job.weather.length
+      : calm.density;
+    const flat = watts(job.speed / 3.6, 0, model.mass, model.cda, model.crr, 0, {
+      ...calm,
+      density,
+    });
     const { course } = job;
     if (!course) return { id, model, flat, seconds: null, range: null };
     const { factor, historyEfforts } = segmentAdjustment(

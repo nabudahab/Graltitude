@@ -55,6 +55,9 @@ export type Model = {
 };
 export const gravity = 9.80665,
   efficiency = 0.975;
+// Log wind profile: ln(z/z0)/ln(10/z0) gives lower speeds at rider height
+// (1–1.5 m) over terrain with roughness z0 ≈ 0.03–0.1 m.
+export const riderWindFactor = 0.65;
 const radians = Math.PI / 180;
 export function bearing(a: Point, b: Point) {
   const dl = (b.lon - a.lon) * radians,
@@ -77,9 +80,10 @@ export function distance(a: Point, b: Point) {
 }
 function aero(v: number, heading: number, w: Weather) {
   const angle = (heading - w.direction) * radians;
-  const along = v + w.wind * Math.cos(angle);
+  const wind = w.wind * riderWindFactor;
+  const along = v + wind * Math.cos(angle);
   return (
-    0.5 * w.density * Math.hypot(along, w.wind * Math.sin(angle)) * along * v
+    0.5 * w.density * Math.hypot(along, wind * Math.sin(angle)) * along * v
   );
 }
 export function watts(
