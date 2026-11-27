@@ -179,7 +179,10 @@ function App() {
     [newBike, setNewBike] = useState("");
   const [tab, setTab] = useState<"rides" | "plan">("rides"),
     [more, setMore] = useState(false),
-    [page, setPage] = useState(1);
+    [cursor, setCursor] = useState<number | null>(null),
+    [since, setSince] = useState(""),
+    [paging, setPaging] = useState<string | null>(null);
+  const cancelPaging = useRef(false);
   const engine = useRef<Worker | null>(null),
     busyRef = useRef(false),
     ridesWithoutPower = useRef(new Set<string>());
@@ -272,17 +275,29 @@ function App() {
       setBusy(false);
     }
   }
-  async function load(pageNumber = 1) {
+  // Bikes seen so far, kept in a ref so consecutive pages in one loop see them.
+  const knownBikes = useRef<Bike[]>([]);
+  // Load one page of activities older than `before` (or the newest page).
+  async function load(before?: number) {
+    const first = before === undefined;
+    const known = first ? [] : knownBikes.current;
+    const query = first
+      ? ""
+      : "?before=" +
+        before +
+        "&known=" +
+        encodeURIComponent(known.map((b) => b.id).join(","));
     const data = await api<{
       athlete: string;
       more: boolean;
+      next: number | null;
+      usage?: { usage: string; limit: string };
       rides: (Ride & { deviceWatts: boolean })[];
       gear: Record<string, string>;
-    }>("/rides?page=" + pageNumber);
+    }>("/rides" + query);
     const eligible = data.rides.filter(
       (r) => r.deviceWatts === true && !ridesWithoutPower.current.has(r.id),
     );
-    const known = pageNumber === 1 ? [] : bikes;
     const fresh = [
       ...new Set(
         eligible
@@ -295,27 +310,54 @@ function App() {
       name: data.gear[id] || id,
       mass: 85,
     }));
-    const settings = readPrefs(data.athlete);
-    setOwner(data.athlete);
-    setPrefs(settings);
-    setBikes([...known, ...added]);
+    knownBikes.current = [...known, ...added];
+    if (first) {
+      const settings = readPrefs(data.athlete);
+      setOwner(data.athlete);
+      setPrefs(settings);
+      setActive([...added, ...settings.extra].map((b) => b.id));
+      setOpenRide("");
+    } else setActive((old) => [...old, ...added.map((b) => b.id)]);
+    setBikes(knownBikes.current);
     setLive(true);
-    setActive((old) =>
-      pageNumber === 1
-        ? [...added, ...settings.extra].map((b) => b.id)
-        : [...old, ...added.map((b) => b.id)],
-    );
     setRides((old) =>
-      pageNumber === 1
+      first
         ? eligible
         : [
             ...old,
             ...eligible.filter((r) => !old.some((k) => k.id === r.id)),
           ],
     );
-    setMore(data.more && pageNumber < 10);
-    setPage(pageNumber);
-    setOpenRide("");
+    const next = data.more ? data.next : null;
+    setMore(next != null);
+    setCursor(next);
+    return { next, usage: data.usage };
+  }
+  // Keep paging back until the oldest loaded activity predates `date`.
+  async function loadSince(date: string) {
+    const target = Date.parse(date + "T00:00:00Z") / 1000;
+    let next = cursor;
+    cancelPaging.current = false;
+    try {
+      while (next != null && next > target && !cancelPaging.current) {
+        setPaging(new Date(next * 1000).toISOString().slice(0, 10));
+        const page = await load(next);
+        next = page.next;
+        // Strava read limit is reported as "15-minute,daily" usage and limits.
+        const [used, daily] = (page.usage?.usage ?? "").split(",").map(Number);
+        const [limit, dailyLimit] = (page.usage?.limit ?? "")
+          .split(",")
+          .map(Number);
+        if (used >= limit - 10 || daily >= dailyLimit - 20) {
+          setStatus(
+            "Paused near Strava's request limit. Wait 15 minutes, then continue.",
+          );
+          break;
+        }
+      }
+    } finally {
+      setPaging(null);
+    }
   }
   useEffect(() => {
     if (portable && !apiBase) return;
@@ -611,7 +653,7 @@ function App() {
                     >
                       Analyze selected bikes
                     </button>
-                    <button disabled={busy} onClick={() => run(() => load())}>
+                    <button disabled={busy} onClick={() => run(async () => void (await load()))}>
                       Refresh list
                     </button>
                   </div>
@@ -739,12 +781,37 @@ function App() {
                   );
                 })}
                 {more && (
-                  <button
-                    disabled={busy}
-                    onClick={() => run(() => load(page + 1))}
-                  >
-                    Load older rides
-                  </button>
+                  <div className="history-controls">
+                    <button
+                      disabled={busy}
+                      onClick={() => run(async () => void (await load(cursor!)))}
+                    >
+                      Load older rides
+                    </button>
+                    <label>
+                      Load rides since
+                      <input
+                        type="date"
+                        value={since}
+                        max={new Date().toISOString().slice(0, 10)}
+                        onChange={(e) => setSince(e.target.value)}
+                      />
+                    </label>
+                    <button
+                      disabled={busy || !since}
+                      onClick={() => run(() => loadSince(since))}
+                    >
+                      Load
+                    </button>
+                  </div>
+                )}
+                {paging && (
+                  <p role="status">
+                    Loading rides before {paging}…{" "}
+                    <button onClick={() => (cancelPaging.current = true)}>
+                      Cancel
+                    </button>
+                  </p>
                 )}
               </section>
             )}

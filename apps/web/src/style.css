@@ -615,3 +615,14 @@ footer {
   padding-top: 12px;
   color: var(--muted);
 }
+
+.history-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+}
+.history-controls label {
+  display: grid;
+  gap: 4px;
+}
