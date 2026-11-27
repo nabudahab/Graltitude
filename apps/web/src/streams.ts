@@ -1,6 +1,7 @@
 import {
   bearing,
   calm,
+  efficiency,
   powerTerms,
   type Point,
   type Ride,
@@ -227,6 +228,11 @@ async function summarizeUnit(
   let kinetic = 0,
     acceleratingSeconds = 0,
     firstHeading: number | undefined;
+  let omitted = 0;
+  // Equal distance bins avoid a tiny final bin amplifying altitude quantization.
+  const length = position(end).d - position(start).d;
+  const binSize = length / Math.max(1, Math.ceil(length / 100));
+  let binDistance = 0, binElevation = 0;
   let minGrade = Infinity,
     maxGrade = -Infinity;
   let weather: Weather = calm,
@@ -253,11 +259,19 @@ async function summarizeUnit(
     if (ds === 0) continue;
     const speed = ds / dt,
       grade = dz / ds,
-      heading = bearing(a, b);
-    firstHeading ??= heading;
-    if (Math.abs(((heading - firstHeading + 540) % 360) - 180) > 45)
-      flags.add("Changing direction");
-    if (a.lat === b.lat && a.lon === b.lon) flags.add("Uncertain heading");
+      midpoint = (a.d + b.d) / 2;
+    // Approximately 30 m centered GPS baseline, truncated at effort ends.
+    let before = i - 1, after = i;
+    while (before > start && midpoint - position(before).d < 15) before--;
+    while (after < end && position(after).d - midpoint < 15) after++;
+    const from = position(before), to = position(after);
+    const validHeading = [from.lat, from.lon, to.lat, to.lon].every(Number.isFinite)
+      && (from.lat !== to.lat || from.lon !== to.lon);
+    const heading = validHeading ? bearing(from, to) : bearing(a, b);
+    if (power < 10 && grade < -0.02) {
+      omitted += dt;
+      continue;
+    }
     const when = new Date(epoch + time[i] * 1000);
     const key = [
       b.lat.toFixed(1),
@@ -277,7 +291,6 @@ async function summarizeUnit(
         flags.add("Weather unknown");
       }
     }
-    firstWeather ??= weather;
     const v0 = speeds?.[i - 1],
       v1 = speeds?.[i];
     let kineticChange = 0;
@@ -290,9 +303,24 @@ async function summarizeUnit(
       v1 >= 0
     ) {
       kineticChange = (v1 * v1 - v0 * v0) / 2;
-      if (Math.abs(kineticChange / ds) > 0.15) acceleratingSeconds += dt;
+
     } else flags.add("Speed endpoints missing");
     const step = powerTerms(speed, grade, heading, weather, kineticChange / dt);
+    // Conservative braking check: even a light rider with high drag and
+    // rolling resistance could not dissipate this much kinetic energy.
+    // Require strong deceleration and an extra 0.5 W/kg margin for noise.
+    if (kineticChange / ds < -0.5 &&
+        step.load + 0.035 * step.rolling + 0.9 * Math.max(0, step.aero) / 25
+          < power * efficiency / 250 - 0.5) {
+      omitted += dt;
+      continue;
+    }
+    firstWeather ??= weather;
+    firstHeading ??= heading;
+    if (!validHeading) flags.add("Uncertain heading");
+    if (Math.abs(((heading - firstHeading + 540) % 360) - 180) > 45)
+      flags.add("Changing direction");
+    if (Math.abs(kineticChange / ds) > 0.15) acceleratingSeconds += dt;
     terms.aero += step.aero * dt;
     terms.rolling += step.rolling * dt;
     terms.load += step.load * dt;
@@ -302,14 +330,30 @@ async function summarizeUnit(
     energy += power * dt;
     squaredWatts += power * power * dt;
     kinetic += kineticChange;
-    minGrade = Math.min(minGrade, grade);
-    maxGrade = Math.max(maxGrade, grade);
+    let remaining = ds;
+    while (remaining > 0 && binSize > 0) {
+      const portion = Math.min(remaining, binSize - binDistance);
+      binDistance += portion;
+      binElevation += portion * grade;
+      remaining -= portion;
+      if (binDistance >= binSize - 1e-8) {
+        const binGrade = binElevation / binDistance;
+        minGrade = Math.min(minGrade, binGrade);
+        maxGrade = Math.max(maxGrade, binGrade);
+        binDistance = binElevation = 0;
+      }
+    }
   }
   if (!duration || !energy)
     return "no usable moving samples with measured power.";
+  if (binDistance > 1e-8) {
+    minGrade = Math.min(minGrade, binElevation / binDistance);
+    maxGrade = Math.max(maxGrade, binElevation / binDistance);
+  }
+  if (omitted) flags.add("Descending/braking omitted (" + omitted + " s)");
   const elapsed = time[end] - time[start];
   if (duration < elapsed)
-    flags.add(duration + " of " + elapsed + " s modeled (stops or gaps)");
+    flags.add(duration + " of " + elapsed + (omitted ? " s modeled (stops, gaps or braking)" : " s modeled (stops or gaps)"));
   const watts = energy / duration,
     speed = distance / duration,
     grade = elevation / distance;
