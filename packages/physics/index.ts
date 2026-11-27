@@ -24,6 +24,8 @@ export type Window = {
   legacyChoiceIds?: string[];
   // Strava segment this window follows, when it was chosen from an effort.
   segment?: string;
+  // Share of modeled time whose drag used measured airspeed, not forecasts.
+  measuredWind?: number;
   steadyClimb?: boolean;
   speed: number;
   grade: number;
@@ -116,6 +118,12 @@ export function watts(
   // v is horizontal speed; road speed is v / cos(theta).
   const normal = mass * gravity * v;
   return (normal * (grade + crr) + cda * aero(v * Math.hypot(1, grade), heading, w)) / efficiency;
+}
+// Aerodynamic power per unit CdA from measured airspeed along the direction
+// of travel (e.g. a computer's wind sensor) instead of forecast wind. The
+// sensor sees only the axial component, so crosswind drag is not included.
+export function measuredAero(speed: number, grade: number, airspeed: number, density: number) {
+  return 0.5 * density * airspeed * Math.abs(airspeed) * speed * Math.hypot(1, grade);
 }
 export function powerTerms(
   speed: number,

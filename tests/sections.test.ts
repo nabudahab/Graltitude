@@ -134,3 +134,17 @@ test("meter dropouts are told apart from coasting and kept out of sections", asy
   );
   assert.doesNotMatch(issue ?? "", /too low for at least one climb/);
 });
+
+test("recorded airspeed replaces forecast wind in drag", async () => {
+  const analyze = async (streams: Streams) =>
+    (await analyzeRide({ id: "9", date: "2026-06-01T10:00:00Z", group: false }, { streams }, {}, async () => calm)).windows;
+  const [still] = await analyze(ride());
+  const windy = ride();
+  // A 3 m/s headwind the forecast missed, seen by the wind sensor.
+  windy.airspeed = { data: windy.velocity_smooth!.data.map((v) => v + 3) };
+  const [measured] = await analyze(windy);
+  assert.equal(measured.measuredWind, 1);
+  assert.equal(still.measuredWind, undefined);
+  const ratio = measured.terms!.aero / still.terms!.aero;
+  assert.ok(Math.abs(ratio - (11 / 8) ** 2) < 0.02, String(ratio));
+});

@@ -3,6 +3,7 @@ import {
   calm,
   efficiency,
   gravity,
+  measuredAero,
   powerTerms,
   type Point,
   type Ride,
@@ -325,7 +326,8 @@ async function summarizeUnit(
   let kinetic = 0,
     acceleratingSeconds = 0,
     firstHeading: number | undefined;
-  let omitted = 0;
+  let omitted = 0,
+    measuredSeconds = 0;
   // Equal distance bins avoid a tiny final bin amplifying altitude quantization.
   const length = position(end).d - position(start).d;
   const binSize = length / Math.max(1, Math.ceil(length / 100));
@@ -403,6 +405,12 @@ async function summarizeUnit(
 
     } else flags.add("Speed endpoints missing");
     const step = powerTerms(speed, grade, heading, weather, kineticChange / dt);
+    // A wind sensor's airspeed replaces forecast wind where it was recorded.
+    const air = s.airspeed?.data[i];
+    if (air != null && Number.isFinite(air) && air > -10 && air < 40) {
+      step.aero = measuredAero(speed, grade, air, weather.density);
+      measuredSeconds += dt;
+    }
     // Conservative braking check: even a light rider with high drag and
     // rolling resistance could not dissipate this much kinetic energy.
     // Require strong deceleration and an extra 0.5 W/kg margin for noise.
@@ -484,6 +492,7 @@ async function summarizeUnit(
     },
     heading: firstHeading!,
     weather: firstWeather!,
+    ...(measuredSeconds ? { measuredWind: measuredSeconds / duration } : {}),
     steadyClimb:
       minGrade >= 0.02 && maxGrade - minGrade < 0.01 && singleWeatherCell,
   };

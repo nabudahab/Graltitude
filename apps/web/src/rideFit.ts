@@ -10,7 +10,11 @@ export async function importRideFit(file: File, bike: string, group: boolean, ch
   const timestamp = Number(parsed.records[0]?.native[253]);
   if (!Number.isFinite(timestamp)) throw Error("Ride timestamps are missing.");
   const date = new Date(Date.UTC(1989, 11, 31) + timestamp * 1000).toISOString();
-  const ride = { id: "fit-" + date, date, bike, group, name: file.name, distance: streams.distance?.data.at(-1) ?? 0 };
+  const first = streams.latlng?.data.find((p) => Number.isFinite(p?.[0]) && Number.isFinite(p?.[1]));
+  const ride = {
+    id: "fit-" + date, date, bike, group, name: file.name, distance: streams.distance?.data.at(-1) ?? 0,
+    ...(first ? { start: [first[0], first[1]] as [number, number] } : {}),
+  };
   const analysis = await analyzeRide(ride, { streams }, choices);
   if (!analysis.windows.length) throw Error(analysis.issue || "No usable moving samples.");
   const issue = [analysis.issue, airspeedSource && "Wind sensor data found (field '" + airspeedSource + "').",
