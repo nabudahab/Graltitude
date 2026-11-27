@@ -21,6 +21,7 @@ export type Streams = Partial<
   >
 > & {
   moving?: Stream<boolean>;
+  airspeed?: Stream<number>;
   latlng?: Stream<[number, number]>;
 };
 export type Lap = {

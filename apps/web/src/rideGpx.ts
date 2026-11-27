@@ -103,3 +103,12 @@ export async function importRideGpx(
     throw Error(analysis.issue || "No usable moving samples.");
   return { ...ride, ...analysis };
 }
+
+export async function importRideFile(file: File, bike: string, group: boolean, choices: Record<string, boolean>): Promise<Ride> {
+  const signature = await file.slice(8, 12).text();
+  if (/\.fit$/i.test(file.name) || signature === ".FIT") {
+    const { importRideFit } = await import("./rideFit.ts");
+    return importRideFit(file, bike, group, choices);
+  }
+  return importRideGpx(file, bike, group, choices);
+}

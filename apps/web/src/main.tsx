@@ -12,7 +12,7 @@ import type { Results } from "./compute";
 import type { PlannedCourse } from "./course";
 import PhysicsWorker from "./engine.worker.ts?worker&inline";
 import { api, apiBase, clearSession, connect, resume } from "./api";
-import { importRideGpx } from "./rideGpx";
+import { importRideFile } from "./rideGpx";
 import { SegmentImport } from "./SegmentImport";
 import { TargetPower } from "./TargetPower";
 import { useSegmentHistory, type SegmentObservation } from "./useSegmentHistory";
@@ -399,7 +399,7 @@ function App() {
     for (const file of files) {
       setStatus("Reading " + file.name + "…");
       try {
-        const ride = await importRideGpx(
+        const ride = await importRideFile(
           file,
           bikeId,
           groupFiles,
@@ -555,10 +555,10 @@ function App() {
                     Then select <b>Connect with Strava</b> in the browser.</p>
                 )}
                 <details open={apiBase ? undefined : true}>
-                  <summary>Import GPX ride files</summary>
+                  <summary>Import GPX or FIT ride files</summary>
                   <p>
                     Open a ride on the Strava website and choose{" "}
-                    <b>… → Export GPX</b>. Pick files recorded with a power meter
+                    <b>… → Export GPX</b>, or choose original Garmin/Wahoo FIT files. Pick files recorded with a power meter
                     on the same bike.
                   </p>
                   <label className="field">
@@ -581,7 +581,7 @@ function App() {
                       Choose ride files
                       <input
                         type="file"
-                        accept=".gpx"
+                        accept=".gpx,.fit"
                         multiple
                         disabled={busy || !fileBike.trim()}
                         onChange={(e) => {
