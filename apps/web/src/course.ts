@@ -5,10 +5,51 @@ import {
 } from "../../../packages/physics/index.ts";
 export type PlannedCourse = Course & { stravaId?: string };
 
+const elevationSmoothingRadius = 50;
+function smoothElevation(points: Point[]): Point[] {
+  if (points.length < 3) return points;
+  // Integrate the piecewise-linear elevation profile so densely sampled
+  // stretches do not have more influence than sparsely sampled ones.
+  const area = [0];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1],
+      b = points[i];
+    area.push(area[i - 1] + ((a.z + b.z) / 2) * (b.d - a.d));
+  }
+  function integral(d: number) {
+    let lo = 0,
+      hi = points.length - 1;
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (points[mid].d <= d) lo = mid;
+      else hi = mid;
+    }
+    const a = points[lo],
+      b = points[hi],
+      width = d - a.d;
+    if (width === 0) return area[lo];
+    const z = a.z + ((b.z - a.z) * width) / (b.d - a.d);
+    return area[lo] + ((a.z + z) / 2) * width;
+  }
+  const end = points.at(-1)!.d;
+  return points.map((p) => {
+    // Shrink the symmetric window near either endpoint, preserving the
+    // endpoint elevations and constant grades.
+    const radius = Math.min(elevationSmoothingRadius, p.d, end - p.d);
+    return radius > 0
+      ? {
+          ...p,
+          z: (integral(p.d + radius) - integral(p.d - radius)) / (2 * radius),
+        }
+      : p;
+  });
+}
+
 export function makeCourse(name: string, points: Point[]): Course {
   const kept: Point[] = [];
+  const validated: Point[] = [];
   let previousDistance = -1;
-  for (const [i, p] of points.entries()) {
+  for (const p of points) {
     if (
       ![p.lat, p.lon, p.z, p.d].every(Number.isFinite) ||
       Math.abs(p.lat) > 90 ||
@@ -18,7 +59,9 @@ export function makeCourse(name: string, points: Point[]): Course {
     )
       throw Error("Invalid segment coordinates, distance or elevation.");
     previousDistance = p.d;
-    const point = { ...p, d: p.d - points[0].d };
+    validated.push({ ...p, d: p.d - points[0].d });
+  }
+  for (const [i, point] of smoothElevation(validated).entries()) {
     const last = kept.at(-1);
     if (
       !last ||
@@ -26,6 +69,8 @@ export function makeCourse(name: string, points: Point[]): Course {
       (i === points.length - 1 && point.d > last.d)
     )
       kept.push(point);
+    else if (i === points.length - 1 && kept.length > 1 && point.d === last.d)
+      kept[kept.length - 1] = point;
   }
   if (kept.length < 2)
     throw Error(

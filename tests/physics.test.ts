@@ -8,6 +8,7 @@ import {
   type Window,
   type Model,
 } from "../packages/physics/index.ts";
+import { makeCourse } from "../apps/web/src/course.ts";
 const mass = 84,
   cda = 0.32,
   crr = 0.006;
@@ -49,17 +50,17 @@ test("one-speed data uses the declared Crr and no empty selection produces a fit
   assert.equal(result.heldOutRides, 0);
   assert.ok(Math.abs(result.cda - cda) < 1e-8);
 });
+const model: Model = {
+  mass,
+  cda,
+  crr,
+  wattsError: 0,
+  calibrationRides: 1,
+  heldOutRides: 0,
+  timingErrorPct: null,
+  assumedCrr: false,
+};
 test("prediction inverts measured power and responds to wind direction", () => {
-  const model: Model = {
-    mass,
-    cda,
-    crr,
-    wattsError: 0,
-    calibrationRides: 1,
-    heldOutRides: 0,
-    timingErrorPct: null,
-    assumedCrr: false,
-  };
   const route = {
     name: "North",
     located: true,
@@ -75,4 +76,53 @@ test("prediction inverts measured power and responds to wind direction", () => {
   assert.ok(
     simulate(route, model, power, [{ ...calm, wind: 4, direction: 180 }]) < sec,
   );
+});
+test("rolling terrain carries downhill momentum into the next climb", () => {
+  const route = {
+    name: "Rollers",
+    located: true,
+    points: Array.from({ length: 11 }, (_, i) => ({
+      lat: 45 + i * 0.00045,
+      lon: 7,
+      d: i * 50,
+      z: i % 2 ? 94 : 100,
+    })),
+  };
+  // Each isolated constant-grade segment starts at steady speed, equivalent
+  // to the previous model's independent steady-state sum.
+  const oldSeconds = route.points.slice(1).reduce(
+    (sum, point, i) =>
+      sum + simulate({ ...route, points: [route.points[i], point] }, model, 220),
+    0,
+  );
+  assert.ok(simulate(route, model, 220) < oldSeconds);
+});
+test("a 25% wall remains finite at low power and after a descent", () => {
+  const route = {
+    name: "Wall",
+    located: true,
+    points: [
+      { lat: 45, lon: 7, z: 100, d: 0 },
+      { lat: 45.001, lon: 7, z: 85, d: 100 },
+      { lat: 45.002, lon: 7, z: 110, d: 200 },
+    ],
+  };
+  for (const power of [1, 220]) {
+    const seconds = simulate(route, model, power);
+    assert.ok(Number.isFinite(seconds) && seconds >= 200 / (60 / 3.6));
+  }
+});
+test("distance-weighted elevation smoothing suppresses noise without changing net elevation", () => {
+  const points = Array.from({ length: 21 }, (_, i) => ({
+    lat: 45 + i * 0.00009,
+    lon: 7,
+    d: 100 + i * 10,
+    z: 100 + i / 2 + (i === 0 || i === 20 ? 0 : i % 2 ? 4 : -4),
+  }));
+  const course = makeCourse("Noisy climb", points);
+  assert.equal(course.points[0].z, points[0].z);
+  assert.equal(course.points.at(-1)!.z, points.at(-1)!.z);
+  assert.deepEqual(course.points.map((p) => p.d), [0, 50, 100, 150, 200]);
+  for (const point of course.points)
+    assert.ok(Math.abs(point.z - (100 + point.d * 0.05)) < 0.5);
 });
