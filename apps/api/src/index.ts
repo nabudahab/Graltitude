@@ -279,6 +279,7 @@ async function route(req: Request, e: Env, appUrl: string, basePath: string): Pr
       name: string;
       gear_id: string;
       start_date: string;
+      start_latlng?: number[];
       distance: number;
       athlete_count: number;
       sport_type: string;
@@ -321,6 +322,9 @@ async function route(req: Request, e: Env, appUrl: string, basePath: string): Pr
         name: a.name,
         bike: a.gear_id || "",
         date: a.start_date,
+        ...(a.start_latlng?.length === 2
+          ? { start: a.start_latlng as [number, number] }
+          : {}),
         distance: a.distance,
         group: a.athlete_count > 1,
         deviceWatts: true,

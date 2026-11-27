@@ -24,6 +24,7 @@ import {
   previouslyExcluded,
   type RideDetail,
 } from "./streams";
+import { markAway, recencyWeighted } from "./calibration";
 import "./style.css";
 
 type Prefs = {
@@ -161,7 +162,7 @@ function NumberSetting({
 }
 function App() {
   const [owner, setOwner] = useState(localOwner),
-    [rides, setRides] = useState<Ride[]>([]),
+    [loadedRides, setRides] = useState<Ride[]>([]),
     [bikes, setBikes] = useState<Bike[]>([]);
   const [active, setActive] = useState<string[]>([]),
     [prefs, setPrefs] = useState(() => readPrefs(localOwner));
@@ -195,6 +196,11 @@ function App() {
     [bikes, prefs.extra],
   );
   const bikeFor = (r: Ride) => prefs.assign[r.id] ?? r.bike;
+  // Loaded rides with windows from away rides flagged for review.
+  const rides = useMemo(
+    () => markAway(loadedRides, (r) => prefs.assign[r.id] ?? r.bike),
+    [loadedRides, prefs.assign],
+  );
   const historyRides = useMemo(
     () => rides.filter(
       (ride) =>
@@ -245,7 +251,7 @@ function App() {
     const rows = rides.flatMap((r) =>
       r.windows
         .filter((w) => selected(w, prefs))
-        .map((w) => ({ bike: bikeFor(r), window: w })),
+        .map((w) => ({ bike: bikeFor(r), date: r.date, window: w })),
     );
     engine.current?.postMessage({
       type: "fit",
@@ -255,7 +261,7 @@ function App() {
           id: b.id,
           mass: prefs.mass[b.id] ?? b.mass,
           crr: prefs.crr[b.id] ?? 0.005,
-          rows: rows.filter((r) => r.bike === b.id).map((r) => r.window),
+          rows: recencyWeighted(rows.filter((r) => r.bike === b.id)),
         })),
     });
   }, [rides, allBikes, prefs, active]);

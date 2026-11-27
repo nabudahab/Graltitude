@@ -41,6 +41,8 @@ export type Ride = {
   date: string;
   distance: number;
   group: boolean;
+  // Start [lat, lon], when known.
+  start?: [number, number];
   windows: Window[];
   issue?: string;
 };
