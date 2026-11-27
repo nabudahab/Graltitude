@@ -139,11 +139,11 @@ test("fits integrated work on varied laps and whole rides, holding out all laps 
         const north = i % 100 < 45;
         const grade = north ? 0.007 : 0.065;
         streams.watts.data[i] =
-          watts(speed, grade, mass, cda, crr, north ? 0 : 180, wind) +
-          (mass * (v1 ** 2 - v0 ** 2)) / (2 * efficiency);
+          watts(speed, grade, mass, cda, crr, 0, wind) +
+          ((mass + 1.2) * (v1 ** 2 - v0 ** 2)) / (2 * efficiency);
         d += speed;
         z += speed * grade;
-        lat += north ? 0.00005 : -0.00005;
+        lat += 0.00005;
       }
       streams.distance.data[i] = d;
       streams.altitude.data[i] = z;
@@ -196,4 +196,51 @@ test("weights irregular samples by elapsed time and updates weather across UTC h
   assert.equal(unit.watts, 190);
   assert.ok(unit.flags.includes("Gusty"));
   assert.ok(unit.flags.includes("Wet surface"));
+});
+
+test("quantized altitude on a steady climb supports held-out timing validation", async () => {
+  const rows = [];
+  for (const speed of [3, 4, 5, 6]) {
+    const streams = recorded(300, speed);
+    streams.altitude.data = streams.distance.data.map((d, i) =>
+      Math.round((100 + 0.05 * d + 0.04 * Math.sin(i)) / 0.2) * 0.2,
+    );
+    streams.watts.data.fill(watts(speed, 0.05, 84, 0.32, 0.006));
+    const { windows: [unit] } = await analyzeRide(
+      { ...ride, id: String(speed) }, { streams }, {}, still,
+    );
+    assert.equal(unit.steadyClimb, true);
+    assert.deepEqual(unit.flags, []);
+    rows.push(unit);
+  }
+  const model = fit(rows, 84, 0.006)!;
+  assert.notEqual(model.timingErrorPct, null);
+  assert.ok(model.timingErrorPct! < 0.1);
+});
+
+test("omits downhill coasting and clear braking without bridging kinetic endpoints", async () => {
+  const streams = recorded(100);
+  streams.altitude.data = streams.distance.data.map((d, i) =>
+    100 - Math.min(i, 10) * 7 * 0.05,
+  );
+  streams.watts.data.fill(0, 1, 11);
+  streams.velocity_smooth.data[60] = 1;
+  const { windows: [unit] } = await analyzeRide(ride, { streams }, {}, still);
+  assert.equal(unit.duration, 89);
+  assert.ok(unit.flags.includes("Descending/braking omitted (11 s)"));
+  // The retained acceleration after braking is still modeled.
+  assert.ok(Math.abs(unit.terms!.load - 24 / 89) < 1e-10);
+  assert.ok(Math.abs(unit.accel * unit.speed - 24 / 89) < 1e-10);
+});
+
+test("distance-smoothed heading rejects GPS jitter but detects a real turn", async () => {
+  const streams = recorded(100, 3);
+  streams.latlng.data = streams.distance.data.map((d, i) =>
+    [45 + d / 111195, 7 + (i % 2 ? 0.00004 : -0.00004)],
+  );
+  const analyze = async () => (await analyzeRide(ride, { streams }, {}, still)).windows[0];
+  assert.ok(!(await analyze()).flags.includes("Changing direction"));
+  for (let i = 51; i <= 100; i++)
+    streams.latlng.data[i] = [streams.latlng.data[50][0], 7 + (i - 50) * 0.00004];
+  assert.ok((await analyze()).flags.includes("Changing direction"));
 });

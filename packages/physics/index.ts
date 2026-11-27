@@ -58,6 +58,8 @@ export const gravity = 9.80665,
 // Log wind profile: ln(z/z0)/ln(10/z0) gives lower speeds at rider height
 // (1–1.5 m) over terrain with roughness z0 ≈ 0.03–0.1 m.
 export const riderWindFactor = 0.65;
+// Equivalent translational mass of rotating wheels (kg).
+export const wheelInertiaMass = 1.2;
 const radians = Math.PI / 180;
 export function bearing(a: Point, b: Point) {
   const dl = (b.lon - a.lon) * radians,
@@ -95,8 +97,9 @@ export function watts(
   heading = 0,
   w = calm,
 ) {
-  const normal = (mass * gravity * v) / Math.hypot(1, grade);
-  return (normal * (grade + crr) + cda * aero(v, heading, w)) / efficiency;
+  // v is horizontal speed; road speed is v / cos(theta).
+  const normal = mass * gravity * v;
+  return (normal * (grade + crr) + cda * aero(v * Math.hypot(1, grade), heading, w)) / efficiency;
 }
 export function powerTerms(
   speed: number,
@@ -105,9 +108,10 @@ export function powerTerms(
   weather: Weather,
   kineticPowerPerKg: number,
 ) {
-  const rolling = (gravity * speed) / Math.hypot(1, grade);
+  // Horizontal speed cancels cos(theta) in rolling and gravity.
+  const rolling = gravity * speed;
   return {
-    aero: aero(speed, heading, weather),
+    aero: aero(speed * Math.hypot(1, grade), heading, weather),
     rolling,
     load: rolling * grade + kineticPowerPerKg,
   };
@@ -117,6 +121,11 @@ function unitTerms(r: Window) {
     r.terms ??
     powerTerms(r.speed, r.grade, r.heading, r.weather, r.accel * r.speed)
   );
+}
+// accel * speed is mean kinetic power per kg. Add the effective wheel
+// inertia only to that term, not gravity or rolling.
+function loadPower(r: Window, mass: number, load: number) {
+  return mass * load + wheelInertiaMass * r.accel * r.speed;
 }
 // Fit interval work with duration weights. If rolling and aero terms cannot be
 // separated, fix rolling resistance to the rider's assumption and fit CdA.
@@ -131,7 +140,7 @@ function coefficients(rows: Window[], mass: number, fixedCrr: number) {
     const terms = unitTerms(r);
     const a = terms.aero,
       b = mass * terms.rolling;
-    const y = r.watts * efficiency - mass * terms.load;
+    const y = r.watts * efficiency - loadPower(r, mass, terms.load);
     aa += a * a * r.duration;
     ab += a * b * r.duration;
     bb += b * b * r.duration;
@@ -197,7 +206,7 @@ export function fit(
       const terms = unitTerms(r);
       const predicted =
         (other.cda * terms.aero +
-          mass * (other.crr * terms.rolling + terms.load)) /
+          mass * other.crr * terms.rolling + loadPower(r, mass, terms.load)) /
         efficiency;
       joules += Math.abs(r.watts - predicted) * r.duration;
       seconds += r.duration;
@@ -236,8 +245,6 @@ export function fit(
       : null,
   };
 }
-// Equivalent translational mass of rotating wheels (kg).
-export const wheelInertiaMass = 1.2;
 const simulationStep = 1,
   minimumSpeed = 0.5,
   brakingSpeed = 60 / 3.6;

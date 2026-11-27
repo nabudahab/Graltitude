@@ -2,6 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   calm,
+  gravity,
+  efficiency,
+  powerTerms,
   fit,
   watts,
   simulate,
@@ -136,4 +139,27 @@ test("distance-weighted elevation smoothing suppresses noise without changing ne
   assert.deepEqual(course.points.map((p) => p.d), [0, 50, 100, 150, 200]);
   for (const point of course.points)
     assert.ok(Math.abs(point.z - (100 + point.d * 0.05)) < 0.5);
+});
+
+test("horizontal speed gives exact gravitational work and rolling power", () => {
+  const v = 5, grade = 0.3;
+  const terms = powerTerms(v, grade, 0, calm, 0);
+  assert.equal(terms.rolling, gravity * v);
+  assert.equal(terms.load, gravity * v * grade);
+  assert.ok(Math.abs(terms.aero - 0.5 * calm.density * (v * Math.hypot(1, grade)) ** 3) < 1e-10);
+  assert.ok(Math.abs(watts(v, grade, mass, cda, crr) * efficiency -
+    (mass * (terms.load + crr * terms.rolling) + cda * terms.aero)) < 1e-10);
+});
+
+test("wheel inertia affects only kinetic work in fit and validation", () => {
+  const rows = [4, 6, 8, 10, 12].map((v, i) => {
+    const r = row(v, String(i));
+    r.accel = 0.1 * (i % 2 ? -1 : 1);
+    r.watts += (mass + 1.2) * r.accel * v / efficiency;
+    return r;
+  });
+  const result = fit(rows, mass, crr)!;
+  assert.ok(Math.abs(result.cda - cda) < 1e-8);
+  assert.ok(Math.abs(result.crr - crr) < 1e-8);
+  assert.ok(result.wattsError < 1e-7);
 });
