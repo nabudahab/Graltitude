@@ -11,6 +11,7 @@ import {
 } from "../../../packages/physics/index.ts";
 import { weatherAt } from "./weather.ts";
 import { findSections, type EffortRef } from "./sections.ts";
+import { dropoutMask, dropoutSeconds } from "./dropouts.ts";
 
 type Stream<T> = { data: T[]; original_size?: number };
 export type Streams = Partial<
@@ -248,7 +249,7 @@ const minimumMass = 50;
 // Any two minutes that climb 20 m or more need at least the energy to lift a
 // 50 kg rider and bike, less the kinetic energy they carried in. Independent
 // of road shape, so hairpin climbs that never form sections are checked too.
-export function impossibleClimb(s: Streams) {
+export function impossibleClimb(s: Streams, dropped = dropoutMask(s)) {
   const t = s.time?.data ?? [], z = s.altitude?.data ?? [], p = s.watts?.data ?? [],
     d = s.distance?.data ?? [], v = s.velocity_smooth?.data;
   let start = 0, energy = 0, glitch = false;
@@ -260,7 +261,9 @@ export function impossibleClimb(s: Streams) {
       continue;
     }
     if (Number.isFinite(p[i])) energy += Math.max(0, p[i]) * dt;
-    if (!(Math.abs(z[i] - z[i - 1]) <= 5)) glitch = true; // altimeter jump
+    // Altimeter jumps and meter dropouts explain a shortfall without
+    // implying that the recorded power itself is wrong.
+    if (!(Math.abs(z[i] - z[i - 1]) <= 5) || dropped[i]) glitch = true;
     if (t[i] - t[start] < 120) continue;
     const rise = z[i] - z[start];
     const kinetic = v && Number.isFinite(v[i]) && Number.isFinite(v[start]) ? (v[i] ** 2 - v[start] ** 2) / 2 : 0;
@@ -275,10 +278,20 @@ export function impossibleClimb(s: Streams) {
 // One physically impossible stretch makes the whole ride suspect: motor
 // assistance or a faulty meter also lowers power where it can't be seen.
 function finish(windows: Window[], notes: Set<string>, streams?: Streams): Analysis {
-  if (windows.some((w) => w.flags.includes(impossiblePower)) || (streams && impossibleClimb(streams))) {
+  const dropped = streams ? dropoutMask(streams) : [];
+  const lost = streams ? dropoutSeconds(streams, dropped) : 0;
+  if (lost >= 60) {
+    const t = streams!.time!.data;
+    let riding = 0;
+    for (let i = 1; i < t.length; i++) if (t[i] - t[i - 1] <= 8) riding += t[i] - t[i - 1];
+    notes.add(
+      `The power meter dropped out for ${Math.round(lost / 60)} min (${Math.round((100 * lost) / Math.max(1, riding))}% of riding). Those stretches are left out of calibration.`,
+    );
+  }
+  if (windows.some((w) => w.flags.includes(impossiblePower)) || (streams && impossibleClimb(streams, dropped))) {
     for (const w of windows)
       if (!w.flags.includes(impossiblePower)) w.flags.push(suspectRide);
-    notes.add("Measured power is too low for at least one climb (e-bike, lift or power meter fault?).");
+    notes.add("Recorded power is too low for at least one climb even where the meter was sending data (motor assistance, a lift, or a meter reading low?).");
   }
   return { windows, issue: [...notes].join(" ") || undefined };
 }
@@ -294,6 +307,8 @@ async function summarizeUnit(
   const flags = new Set<string>(ride.group ? ["Possible drafting"] : []);
   const terms = { aero: 0, rolling: 0, load: 0 };
   if (!s.moving) flags.add("Moving status missing");
+  const lost = dropoutSeconds(s, dropoutMask(s), start + 1, end);
+  if (lost > 0) flags.add(`Power meter dropped out (${lost} s)`);
   const speeds = s.velocity_smooth?.data;
   const position = (i: number): Point => ({
     lat: s.latlng!.data[i]?.[0],

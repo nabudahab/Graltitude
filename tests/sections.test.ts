@@ -102,7 +102,7 @@ test("a climb ridden on far too little power flags the whole ride", async () => 
   const flat = windows.find((w) => w.grade < 0.01)!;
   assert.ok(climb.flags.includes("Power too low for this climb"));
   assert.ok(flat.flags.includes("Power on this ride looks unreliable"));
-  assert.match(issue!, /e-bike/);
+  assert.match(issue!, /motor assistance/);
   assert.ok(!windows.some((w) => included(w, {})));
 });
 
@@ -112,4 +112,25 @@ test("hairpin climbs on implausible power are caught without sections", async ()
   assert.equal(impossibleClimb(streams), false);
   streams.watts!.data = streams.watts!.data.map((p, i) => (i > 200 && i <= 400 ? 30 : p));
   assert.equal(impossibleClimb(streams), true);
+});
+
+test("meter dropouts are told apart from coasting and kept out of sections", async () => {
+  const { dropoutMask } = await import("../apps/web/src/dropouts.ts");
+  const clean = ride();
+  // The last 100 s coast downhill at 0 W: physically plausible, not a dropout.
+  assert.ok(!dropoutMask(clean).some(Boolean));
+  // Zeros for 40 s mid-climb at steady speed: the rider kept climbing.
+  const broken = ride();
+  broken.watts!.data = broken.watts!.data.map((p, i) => (i > 280 && i <= 320 ? 0 : p));
+  const mask = dropoutMask(broken);
+  assert.ok(mask[300] && !mask[250] && !mask[450]);
+  const sections = findSections(broken);
+  assert.ok(sections.every((s) => s.end <= 280 || s.start >= 320), JSON.stringify(sections));
+  const { issue } = await analyzeRide(
+    { id: "9", date: "2026-06-01T10:00:00Z", group: false },
+    { streams: broken },
+    {},
+    async () => calm,
+  );
+  assert.doesNotMatch(issue ?? "", /too low for at least one climb/);
 });

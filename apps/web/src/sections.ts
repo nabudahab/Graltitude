@@ -1,5 +1,6 @@
 import { bearing, type Point } from "../../../packages/physics/index.ts";
 import type { Streams } from "./streams.ts";
+import { dropoutMask } from "./dropouts.ts";
 
 // A Strava segment effort inside this ride, by stream index.
 export type EffortRef = {
@@ -71,6 +72,8 @@ export function findSections(
     if ([a.lat, a.lon, b.lat, b.lon].every(Number.isFinite) && (a.lat !== b.lat || a.lon !== b.lon))
       heading[i] = (bearing(a, b) + 360) % 360;
   }
+  // Power meter dropouts end sections and disqualify segment efforts.
+  const dropped = dropoutMask(s);
   // Sample i is the step from i - 1 to i.
   const usable = (i: number) => {
     const dt = t[i] - t[i - 1],
@@ -79,6 +82,7 @@ export function findSections(
       dt > 0 &&
       dt <= maxStep &&
       moving?.[i] !== false &&
+      !dropped[i] &&
       Number.isFinite(p[i]) &&
       p[i] >= 0 &&
       Number.isFinite(grade[i]) &&
@@ -103,6 +107,7 @@ export function findSections(
       gMin = Infinity,
       gMax = -Infinity;
     for (let i = start + 1; i <= end; i++) {
+      if (dropped[i]) return null;
       if (!usable(i)) {
         bad++;
         continue;
