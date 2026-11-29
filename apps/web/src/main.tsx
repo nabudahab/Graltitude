@@ -929,8 +929,10 @@ function App() {
                         : "Still air · 1.225 kg/m³ air density"}
                     </small>
                     <p className="muted">
-                      Climb times assume steady crank power and uninterrupted
-                      riding. Descents are capped at 60 km/h.
+                      Predictions assume uninterrupted riding at your average
+                      power, shifted across grades the way you usually pace.
+                      Speeds are limited through corners and to your usual top
+                      descending speed.
                     </p>
                   </>
                 )}
@@ -1073,21 +1075,30 @@ function App() {
                   {"power" in r ? (
                     <>
                       <strong>{r.power != null ? Math.round(r.power) + " W" : "—"}</strong>
-                      {r.power == null && <small>Faster than this bike can ride at 2000 W.</small>}
+                      <small>
+                        {r.power != null
+                          ? `To finish in ${duration(targetSeconds)}, average about ${Math.round(r.power)} W.`
+                          : `${duration(targetSeconds)} is out of reach even at 2000 W.`}
+                      </small>
                       {r.powerRange?.[0] != null && r.powerRange[1] != null && (
                         <small>
-                          {Math.round(r.powerRange[0])}–{Math.round(r.powerRange[1])} W ·
-                          typical speed error
+                          Likely {Math.round(r.powerRange[0])}–{Math.round(r.powerRange[1])} W,
+                          from this bike's typical speed error.
                         </small>
                       )}
                     </>
                   ) : (
                     <>
                       <strong>{r.seconds != null ? duration(r.seconds) : "—"}</strong>
+                      {r.seconds != null && (
+                        <small>
+                          Averaging {power} W, you're predicted to finish in {duration(r.seconds)}.
+                        </small>
+                      )}
                       {r.range && (
                         <small>
-                          {duration(r.range[0])}–{duration(r.range[1])} ·
-                          typical speed error
+                          Likely {duration(r.range[0])}–{duration(r.range[1])}, from this
+                          bike's typical speed error.
                         </small>
                       )}
                     </>
