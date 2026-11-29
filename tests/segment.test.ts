@@ -1,3 +1,4 @@
+import { parseDuration } from "../apps/web/src/duration.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { segmentId, stravaCourse } from "../apps/web/src/course.ts";
@@ -34,7 +35,7 @@ const model: Model = {
   cda: 0.32,
   crr: 0.005,
   assumedCrr: false,
-  wattsError: 8,
+  speedErrorPct: 4,
   calibrationRides: 2,
   heldOutRides: 2,
   timingErrorPct: null,
@@ -134,4 +135,26 @@ test("segment history respects explicit overlapping exclusions", () => {
   assert.equal(excludedFromHistory(effort, ride, { "12:lap:300-401": false }), true);
   assert.equal(excludedFromHistory(effort, ride, { "12:lap:350-401": false }), false);
   assert.equal(excludedFromHistory(effort, ride, { "34:lap:300-401": false }), false);
+});
+
+test("a target time solves for the power that rides it", () => {
+  const bikes = [{ id: "road", model }];
+  const course = stravaCourse("North climb", profile);
+  const plan = { course, power: 220, speed: 30, weather: [calm] };
+  const [byPower] = calculate(bikes, plan);
+  const [byTime] = calculate(bikes, { ...plan, targetSeconds: byPower.seconds! });
+  assert.ok("power" in byTime && byTime.power != null);
+  assert.ok(Math.abs(byTime.power! - 220) < 0.5, String(byTime.power));
+  assert.equal(byTime.seconds, byPower.seconds);
+  const [low, high] = byTime.powerRange!;
+  assert.ok(low! < byTime.power! && byTime.power! < high!);
+  const [impossible] = calculate(bikes, { ...plan, targetSeconds: 1 });
+  assert.equal("power" in impossible && impossible.power, null);
+});
+
+test("target times accept m:ss and h:mm:ss", () => {
+  assert.equal(parseDuration("12:30"), 750);
+  assert.equal(parseDuration("75:00"), 4500);
+  assert.equal(parseDuration("1:02:03"), 3723);
+  for (const bad of ["12", "1:60", "1:61:00", "a:10", "0:00", ""]) assert.equal(parseDuration(bad), null, bad);
 });

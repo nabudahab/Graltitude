@@ -56,11 +56,13 @@ export type Model = {
   crr: number;
   mass: number;
   assumedCrr: boolean;
-  wattsError: number;
+  // Held-out mean absolute error of the speed predicted from recorded
+  // power, in percent, averaged over rides.
+  speedErrorPct: number;
   calibrationRides: number;
   heldOutRides: number;
   timingErrorPct: number | null;
-  // Held-out mean absolute power error per ride, as [joules, seconds].
+  // Held-out speed error per ride, as [percent × seconds, seconds].
   rideErrors?: Record<string, [number, number]>;
   // Area-specific calibrations, when the rides cluster in several places.
   areas?: AreaModel[];
@@ -68,7 +70,7 @@ export type Model = {
 export type Area = { id: string; center: [number, number]; rides: string[] };
 export type AreaModel = Area & {
   model: Model | null;
-  // Held-out power error on this area's rides for each calibration.
+  // Held-out speed error (%) on this area's rides for each calibration.
   sharedError: number;
   areaError: number | null;
   used: boolean;
@@ -153,9 +155,10 @@ function unitTerms(r: Window) {
 function loadPower(r: Window, mass: number, load: number) {
   return mass * load + wheelInertiaMass * r.accel * r.speed;
 }
-// Fit interval work with duration weights. If rolling and aero terms cannot be
-// separated, fix rolling resistance to the rider's assumption and fit CdA.
-function coefficients(rows: Window[], mass: number, fixedCrr: number) {
+// Least-squares power fit with duration weights: the starting point for the
+// speed fit. If rolling and aero terms cannot be separated, fix rolling
+// resistance to the rider's assumption and fit CdA.
+function powerCoefficients(rows: Window[], mass: number, fixedCrr: number) {
   if (!rows.length) return null;
   let aa = 0,
     ab = 0,
@@ -184,8 +187,112 @@ function coefficients(rows: Window[], mass: number, fixedCrr: number) {
     crr = fixedCrr;
     cda = (ay - crr * ab) / aa;
   }
-  if (!(cda >= 0.12 && cda <= 0.9)) return null;
-  return { cda, crr, assumedCrr, mass };
+  return { cda, crr, assumedCrr };
+}
+
+// A window's terms at another speed. Stored terms average 1 s samples, so
+// the model terms at speed v are scaled by stored / model-at-mean-speed.
+type Prepared = { r: Window; aero: number; rolling: number };
+function prepare(r: Window): Prepared {
+  const stored = unitTerms(r),
+    mean = powerTerms(r.speed, r.grade, r.heading, r.weather, r.accel * r.speed);
+  const ratio = (a: number, b: number) => (b > 1e-6 && a / b > 0.25 && a / b < 4 ? a / b : 1);
+  return { r, aero: ratio(stored.aero, mean.aero), rolling: ratio(stored.rolling, mean.rolling) };
+}
+function termsAt(p: Prepared, v: number) {
+  const r = p.r,
+    t = powerTerms(v, r.grade, r.heading, r.weather, r.accel * v);
+  return {
+    aero: t.aero * p.aero,
+    rolling: t.rolling * p.rolling,
+    load: unitTerms(r).load * (v / r.speed),
+  };
+}
+function powerAt(p: Prepared, mass: number, cda: number, crr: number, v: number) {
+  const t = termsAt(p, v);
+  return cda * t.aero + mass * (crr * t.rolling + t.load) + wheelInertiaMass * p.r.accel * v;
+}
+// Speed at which the model needs the window's recorded power.
+function windowSpeed(p: Prepared, mass: number, cda: number, crr: number) {
+  const target = p.r.watts * efficiency;
+  let lo = 0.3,
+    hi = 30;
+  if (powerAt(p, mass, cda, crr, lo) >= target) return lo;
+  if (powerAt(p, mass, cda, crr, hi) <= target) return hi;
+  let v = Math.min(hi, Math.max(lo, p.r.speed));
+  for (let k = 0; k < 60; k++) {
+    const f = powerAt(p, mass, cda, crr, v) - target;
+    if (Math.abs(f) < 1e-6) break;
+    if (f > 0) hi = v;
+    else lo = v;
+    const slope = (powerAt(p, mass, cda, crr, v + 1e-3) - f - target) / 1e-3;
+    const next = v - f / slope;
+    // Newton steps, with bisection when a step leaves the bracket.
+    v = slope > 0 && next > lo && next < hi ? next : (lo + hi) / 2;
+    if (hi - lo < 1e-7) break;
+  }
+  return v;
+}
+// Rides are planned from power, so CdA and Crr minimise the relative error of
+// the speed each window's recorded power predicts. A power fit is attenuated
+// by speed changes the model cannot see (wind, surface, position): it
+// underestimates drag and moves it into rolling resistance, which makes
+// climbs too slow and fast roads too fast.
+function coefficients(rows: Window[], mass: number, fixedCrr: number, start?: { cda: number; crr: number; assumedCrr: boolean }) {
+  const used = rows.filter((r) => r.speed > 1 && r.watts > 0 && r.duration > 0);
+  const initial = start ?? powerCoefficients(used, mass, fixedCrr);
+  if (!initial || !used.length) return null;
+  const prepared = used.map(prepare);
+  const solve = (free: boolean) => {
+    let cda = Math.min(0.9, Math.max(0.12, initial.cda)),
+      crr = free ? Math.min(0.035, Math.max(0.001, initial.crr)) : fixedCrr;
+    for (let it = 0; it < 30; it++) {
+      let aa = 0,
+        ab = 0,
+        bb = 0,
+        ar = 0,
+        br = 0;
+      for (const p of prepared) {
+        const v = windowSpeed(p, mass, cda, crr);
+        const slope = (powerAt(p, mass, cda, crr, v + 1e-3) - powerAt(p, mass, cda, crr, v - 1e-3)) / 2e-3;
+        if (!(slope > 0)) continue;
+        const t = termsAt(p, v),
+          w = p.r.duration,
+          residual = (p.r.speed - v) / p.r.speed;
+        const a = -t.aero / slope / p.r.speed,
+          b = (-mass * t.rolling) / slope / p.r.speed;
+        aa += a * a * w;
+        ab += a * b * w;
+        bb += b * b * w;
+        ar += a * residual * w;
+        br += b * residual * w;
+      }
+      let dc: number, dr: number;
+      if (free) {
+        const det = aa * bb - ab * ab;
+        if (!(det > 0.015 * aa * bb)) return null;
+        dc = (ar * bb - br * ab) / det;
+        dr = (br * aa - ar * ab) / det;
+      } else {
+        if (!(aa > 0)) return null;
+        dc = ar / aa;
+        dr = 0;
+      }
+      cda += dc;
+      crr += dr;
+      if (!(cda > 0 && cda < 2 && crr > -0.05 && crr < 0.1)) return null;
+      if (Math.abs(dc) < 1e-6 && Math.abs(dr) < 1e-8) break;
+    }
+    return { cda, crr };
+  };
+  let fitted = rows.length >= 3 && !initial.assumedCrr ? solve(true) : null;
+  let assumedCrr = false;
+  if (!fitted || !(fitted.crr >= 0.001 && fitted.crr <= 0.035 && fitted.cda >= 0.12 && fitted.cda <= 0.9)) {
+    fitted = solve(false);
+    assumedCrr = true;
+  }
+  if (!fitted || !(fitted.cda >= 0.12 && fitted.cda <= 0.9)) return null;
+  return { ...fitted, assumedCrr, mass };
 }
 // Solve steady speed with the same descent ceiling in validation and planning.
 function steadySpeed(
@@ -218,24 +325,22 @@ export function fit(
   const rideErrors: Record<string, [number, number]> = {};
   const rides = new Set(rows.map((r) => r.ride));
   for (const id of rides) {
+    // Each ride is predicted from the others, starting from the full fit.
     const other = coefficients(
       rows.filter((r) => r.ride !== id),
       mass,
       fixedCrr,
+      model,
     );
     if (!other) continue;
-    const held = rows.filter((r) => r.ride === id);
-    let joules = 0,
+    const held = rows.filter((r) => r.ride === id && r.speed > 1 && r.watts > 0);
+    let weighted = 0,
       seconds = 0,
       actualClimbing = 0,
       predictedClimbing = 0;
     for (const r of held) {
-      const terms = unitTerms(r);
-      const predicted =
-        (other.cda * terms.aero +
-          mass * other.crr * terms.rolling + loadPower(r, mass, terms.load)) /
-        efficiency;
-      joules += Math.abs(r.watts - predicted) * r.duration;
+      const v = windowSpeed(prepare(r), mass, other.cda, other.crr);
+      weighted += (Math.abs(v - r.speed) / r.speed) * 100 * r.duration;
       seconds += r.duration;
       if (
         r.steadyClimb !== false &&
@@ -244,26 +349,18 @@ export function fit(
         !r.flags.length
       ) {
         actualClimbing += r.duration;
-        const v = steadySpeed(
-          mass,
-          other.cda,
-          other.crr,
-          r.watts,
-          r.grade,
-          r.heading,
-          r.weather,
-        );
         predictedClimbing += (r.speed * r.duration) / v;
       }
     }
-    errors.push(joules / seconds);
-    rideErrors[id] = [joules, seconds];
+    if (!seconds) continue;
+    errors.push(weighted / seconds);
+    rideErrors[id] = [weighted, seconds];
     if (actualClimbing > 0)
       timingErrors.push(Math.abs(predictedClimbing / actualClimbing - 1) * 100);
   }
   return {
     ...model,
-    wattsError: errors.length
+    speedErrorPct: errors.length
       ? errors.reduce((a, b) => a + b, 0) / errors.length
       : 0,
     calibrationRides: rides.size,
@@ -299,7 +396,7 @@ export function fitWithAreas(
     if (!errors.length) continue;
     const sharedError = errors.reduce((a, b) => a + b, 0) / errors.length;
     const model = fit(areaRows, mass, fixedCrr);
-    const areaError = model && model.heldOutRides >= 3 ? model.wattsError : null;
+    const areaError = model && model.heldOutRides >= 3 ? model.speedErrorPct : null;
     fitted.push({
       ...area,
       model,

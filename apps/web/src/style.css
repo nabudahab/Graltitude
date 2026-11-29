@@ -626,3 +626,9 @@ footer {
   display: grid;
   gap: 4px;
 }
+.tabset.goal {
+  margin-top: 18px;
+}
+.tabset.goal button {
+  flex: 1;
+}

@@ -44,7 +44,7 @@ test("weather interpolates vectors and conditions across midnight and corrects d
 test("flat power uses mean forecast density without wind", () => {
   const model: Model = {
     mass: 84, cda: 0.32, crr: 0.006, assumedCrr: false,
-    wattsError: 0, calibrationRides: 1, heldOutRides: 0, timingErrorPct: null,
+    speedErrorPct: 0, calibrationRides: 1, heldOutRides: 0, timingErrorPct: null,
   };
   const job = { course: null, power: 200, speed: 36, weather: [
     { ...calm, density: 1, wind: 20 },

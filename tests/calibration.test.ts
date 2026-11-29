@@ -176,7 +176,7 @@ test("fits integrated work on varied laps and whole rides, holding out all laps 
   assert.equal(model.heldOutRides, 4);
   assert.ok(Math.abs(model.cda - cda) < 1e-8);
   assert.ok(Math.abs(model.crr - crr) < 1e-8);
-  assert.ok(model.wattsError < 1e-7);
+  assert.ok(model.speedErrorPct < 1e-4);
   assert.equal(model.timingErrorPct, null);
 });
 

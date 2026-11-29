@@ -26,6 +26,8 @@ export type FitInput = {
 export type Plan = {
   course: PlannedCourse | null;
   power: number;
+  // When set, solve for the steady power that rides the course in this time.
+  targetSeconds?: number;
   speed: number;
   weather: Weather[];
   segmentHistory?: Record<string, SegmentObservation[]>;
@@ -83,6 +85,20 @@ function segmentAdjustment(
   return { factor: weightedRatio / totalWeight, historyEfforts };
 }
 
+// Steady power that covers the course in the target time; time falls as
+// power rises, so bisect on a log scale between 1 W and 2000 W.
+export function powerFor(time: (power: number) => number, seconds: number) {
+  let lo = 1,
+    hi = 2000;
+  if (time(hi) > seconds) return null;
+  for (let k = 0; k < 30; k++) {
+    const mid = Math.sqrt(lo * hi);
+    if (time(mid) > seconds) lo = mid;
+    else hi = mid;
+    if (hi / lo < 1.001) break;
+  }
+  return Math.sqrt(lo * hi);
+}
 export function calculate(bikes: Fitted[], job: Plan) {
   return bikes.map(({ id, model: bikeModel }) => {
     if (!bikeModel) return { id, model: null };
@@ -110,18 +126,24 @@ export function calculate(bikes: Fitted[], job: Plan) {
       topSpeed,
     );
     const time = (p: number) => simulatePaced(course, model, p, job.weather, pacing, topSpeed) * factor;
-    const range =
-      model.heldOutRides >= 2
-        ? [
-            time(job.power + model.wattsError),
-            time(Math.max(1, job.power - model.wattsError)),
-          ]
+    // Held-out speed error from recorded power sets the ranges.
+    const error = Math.min(0.5, model.speedErrorPct / 100),
+      checked = model.heldOutRides >= 2;
+    if (job.targetSeconds) {
+      const power = powerFor(time, job.targetSeconds);
+      // Faster than predicted needs less power for the same time, and slower more.
+      const powerRange = checked
+        ? [powerFor(time, job.targetSeconds * (1 + error)), powerFor(time, job.targetSeconds * (1 - error))]
         : null;
+      return { id, model: bikeModel, area, seconds: job.targetSeconds, power, powerRange, historyEfforts, range: null, flat };
+    }
+    const seconds = time(job.power);
+    const range = checked ? [seconds / (1 + error), seconds / (1 - error)] : null;
     return {
       id,
       model: bikeModel,
       area,
-      seconds: time(job.power),
+      seconds,
       historyEfforts,
       range,
       flat,

@@ -42,7 +42,7 @@ test("recovers known coefficients with separate ride holdouts", () => {
   assert.equal(result.assumedCrr, false);
   assert.equal(result.calibrationRides, 5);
   assert.equal(result.heldOutRides, 5);
-  assert.ok(result.wattsError < 1e-7);
+  assert.ok(result.speedErrorPct < 1e-4);
   assert.ok(result.timingErrorPct !== null && result.timingErrorPct < 0.001);
 });
 test("one-speed data uses the declared Crr and no empty selection produces a fit", () => {
@@ -57,7 +57,7 @@ const model: Model = {
   mass,
   cda,
   crr,
-  wattsError: 0,
+  speedErrorPct: 0,
   calibrationRides: 1,
   heldOutRides: 0,
   timingErrorPct: null,
@@ -161,7 +161,7 @@ test("wheel inertia affects only kinetic work in fit and validation", () => {
   const result = fit(rows, mass, crr)!;
   assert.ok(Math.abs(result.cda - cda) < 1e-8);
   assert.ok(Math.abs(result.crr - crr) < 1e-8);
-  assert.ok(result.wattsError < 1e-7);
+  assert.ok(result.speedErrorPct < 1e-4);
 });
 
 test("pacing redistributes power without changing its time average", async () => {
@@ -200,4 +200,35 @@ test("corners and a rider's top speed slow descents", async () => {
   assert.ok(simulate(descent(false), model, 150, [calm], { topSpeed: 40 / 3.6 }) > straight);
   assert.equal(topSpeedFrom({ seconds: [], relative: [], topSpeeds: [15, 14] }), undefined);
   assert.equal(topSpeedFrom({ seconds: [], relative: [], topSpeeds: [15, 14, 16.5] }), 15);
+});
+
+test("calibrates on speed so unexplained speed changes do not shrink drag", () => {
+  // Steady power at several levels and grades; the recorded speed differs from
+  // the model's by up to ±6% (unforecast wind, surface, position).
+  const rows: Window[] = [];
+  const truth = { cda: 0.3, crr: 0.005, mass: 93 };
+  const speedFor = (power: number, grade: number) => {
+    let lo = 0.3, hi = 30;
+    for (let k = 0; k < 60; k++) {
+      const v = (lo + hi) / 2;
+      if (watts(v, grade, truth.mass, truth.cda, truth.crr) > power) hi = v;
+      else lo = v;
+    }
+    return (lo + hi) / 2;
+  };
+  let i = 0;
+  for (const grade of [0, 0, 0.01, 0.03, 0.06])
+    for (const power of [140, 180, 220, 260, 300])
+      for (const noise of [-0.06, -0.02, 0.02, 0.06]) {
+        const speed = speedFor(power, grade) * (1 + noise);
+        rows.push({
+          id: String(i), ride: String(i++ % 12), label: "Steady", accel: 0, heading: 0,
+          duration: 120, watts: power, flags: [], grade, speed, weather: calm,
+        });
+      }
+  const model = fit(rows, truth.mass, 0.005)!;
+  assert.equal(model.assumedCrr, false);
+  assert.ok(Math.abs(model.cda - truth.cda) < 0.02, `CdA ${model.cda}`);
+  assert.ok(Math.abs(model.crr - truth.crr) < 0.001, `Crr ${model.crr}`);
+  assert.ok(model.speedErrorPct > 3 && model.speedErrorPct < 6, `error ${model.speedErrorPct}`);
 });

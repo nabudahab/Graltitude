@@ -16,7 +16,7 @@ import PhysicsWorker from "./engine.worker.ts?worker&inline";
 import { api, apiBase, clearSession, connect, resume } from "./api";
 import { importRideFile } from "./rideGpx";
 import { SegmentImport } from "./SegmentImport";
-import { TargetPower } from "./TargetPower";
+import { TargetPower, TargetTime } from "./TargetPower";
 import { useSegmentHistory, type SegmentObservation } from "./useSegmentHistory";
 import { courseWeather } from "./weather";
 import {
@@ -178,6 +178,9 @@ function App() {
     [live, setLive] = useState(false);
   const [course, setCourse] = useState<PlannedCourse | null>(null),
     [power, setPower] = useState(220),
+    // Plan from a power and predict the time, or from a time and solve the power.
+    [goal, setGoal] = useState<"power" | "time">("power"),
+    [targetSeconds, setTargetSeconds] = useState(15 * 60),
     [speed, setSpeed] = useState(30),
     [weather, setWeather] = useState<Weather[]>([calm]),
     [when, setWhen] = useState("");
@@ -288,9 +291,17 @@ function App() {
   useEffect(() => {
     engine.current?.postMessage({
       type: "plan",
-      plan: { course, power, speed, weather, segmentHistory: historyByBike, pacing: pacingByBike },
+      plan: {
+        course,
+        power,
+        targetSeconds: goal === "time" ? targetSeconds : undefined,
+        speed,
+        weather,
+        segmentHistory: historyByBike,
+        pacing: pacingByBike,
+      },
     });
-  }, [course, power, speed, weather, historyByBike, pacingByBike]);
+  }, [course, power, goal, targetSeconds, speed, weather, historyByBike, pacingByBike]);
   async function run(fn: () => Promise<void>) {
     if (busyRef.current) return;
     busyRef.current = true;
@@ -1007,7 +1018,23 @@ function App() {
                   <b>{Math.round(gain)}</b> m gain
                 </span>
               </div>
-              <TargetPower value={power} onChange={setPower} />
+              <div className="tabset goal" aria-label="Plan from">
+                {(
+                  [
+                    ["power", "Power → time"],
+                    ["time", "Time → power"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button aria-pressed={goal === id} onClick={() => setGoal(id)} key={id}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {goal === "power" ? (
+                <TargetPower value={power} onChange={setPower} />
+              ) : (
+                <TargetTime value={targetSeconds} onChange={setTargetSeconds} />
+              )}
               {live && course.stravaId && (
                 <div className="segment-history">
                   <label className="interval">
@@ -1043,17 +1070,32 @@ function App() {
               {results.map((r) => (
                 <div className="timing" key={r.id}>
                   <span>{allBikes.find((b) => b.id === r.id)?.name}</span>
-                  <strong>{r.seconds != null ? duration(r.seconds) : "—"}</strong>
-                  {r.range && (
-                    <small>
-                      {duration(r.range[0])}–{duration(r.range[1])} ·
-                      power-error sensitivity
-                    </small>
+                  {"power" in r ? (
+                    <>
+                      <strong>{r.power != null ? Math.round(r.power) + " W" : "—"}</strong>
+                      {r.power == null && <small>Faster than this bike can ride at 2000 W.</small>}
+                      {r.powerRange?.[0] != null && r.powerRange[1] != null && (
+                        <small>
+                          {Math.round(r.powerRange[0])}–{Math.round(r.powerRange[1])} W ·
+                          typical speed error
+                        </small>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <strong>{r.seconds != null ? duration(r.seconds) : "—"}</strong>
+                      {r.range && (
+                        <small>
+                          {duration(r.range[0])}–{duration(r.range[1])} ·
+                          typical speed error
+                        </small>
+                      )}
+                    </>
                   )}
                   {"area" in r && r.area && (
                     <small>
                       Using the calibration from your rides around{" "}
-                      {place(r.area.center)}, which predicts power there more
+                      {place(r.area.center)}, which predicts speed there more
                       accurately.
                     </small>
                   )}
@@ -1119,7 +1161,7 @@ function App() {
                       {r.model.calibrationRides === 1 ? "ride" : "rides"}.
                       <br />
                       {r.model.heldOutRides
-                        ? `Average power error of ${r.model.wattsError.toFixed(1)} W across ${r.model.heldOutRides} ${r.model.heldOutRides === 1 ? "ride" : "rides"} checked.`
+                        ? `Speeds predicted from recorded power were off by ${r.model.speedErrorPct.toFixed(1)}% on average across ${r.model.heldOutRides} ${r.model.heldOutRides === 1 ? "ride" : "rides"} checked.`
                         : "Select another usable ride to check accuracy."}
                     </>
                   ) : "Select usable efforts from this bike to calibrate it."}
@@ -1134,18 +1176,19 @@ function App() {
                       <br />
                       Around {place(a.center)} ({a.rides.length} rides):{" "}
                       {a.areaError == null
-                        ? `shared calibration, ${a.sharedError.toFixed(1)} W error there.`
+                        ? `shared calibration, ${a.sharedError.toFixed(1)}% speed error there.`
                         : a.used
-                          ? `own calibration, ${a.areaError.toFixed(1)} W error there vs ${a.sharedError.toFixed(1)} W shared.`
-                          : `shared calibration, ${a.sharedError.toFixed(1)} W error there vs ${a.areaError.toFixed(1)} W from its own rides.`}
+                          ? `own calibration, ${a.areaError.toFixed(1)}% speed error there vs ${a.sharedError.toFixed(1)}% shared.`
+                          : `shared calibration, ${a.sharedError.toFixed(1)}% speed error there vs ${a.areaError.toFixed(1)}% from its own rides.`}
                     </span>
                   ))}
                 </p>
               ))}
               <small>
-                Segment time ranges show how the estimate changes if your power
-                is higher or lower by the average error. Wind and route errors
-                can also affect your time.
+                Segment time and power ranges apply the average speed error
+                from these checks. Calibration chooses drag and rolling resistance that
+                best predict your speed from your power, the same direction
+                as planning.
               </small>
             </section>}
           </aside>
