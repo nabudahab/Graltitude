@@ -3,6 +3,8 @@
   "name": "graltitude-desktop-sync",
   "main": "src/index.ts",
   "compatibility_date": "2026-01-01",
+  "build": { "command": "sh scripts/build-encircle.sh", "cwd": "." },
+  "assets": { "directory": "../../dist/shared-assets", "binding": "ENCIRCLE_ASSETS", "run_worker_first": true },
   "workers_dev": true,
   "preview_urls": false,
   "triggers": { "crons": ["0 3 * * *"] },

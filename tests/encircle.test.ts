@@ -1,21 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { gzipSync, gunzipSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import worker from "../apps/api/src/index.ts";
 
 test("Encircle shares the callback host and token office without replacing Graltitude sessions", async (t) => {
   const db = new DatabaseSync(":memory:");
-  for (const name of ["0001_sessions.sql", "0002_encircle.sql"]) {
+  for (const name of ["0001_sessions.sql", "0002_encircle.sql", "0003_encircle_territory.sql", "0004_encircle_standby.sql"]) {
     db.exec(readFileSync(new URL("../apps/api/migrations/" + name, import.meta.url), "utf8"));
   }
   t.after(() => db.close());
   const binding = {
     prepare(sql: string) {
-      return {bind(...args: (string|number)[]) {
+      return {bind(...args: any[]) {
         const q = db.prepare(sql);
+        args = args.map(x => x instanceof ArrayBuffer ? new Uint8Array(x) : x);
         return {first: async () => q.get(...args), run: async () => q.run(...args),
-          all: async () => ({results: q.all(...args)})};
+          raw: async () => q.all(...args).map(x => Object.values(x)), all: async () => ({results: q.all(...args)})};
       }};
     },
     async batch(ops: {run: () => Promise<unknown>}[]) {
@@ -23,21 +25,24 @@ test("Encircle shares the callback host and token office without replacing Gralt
     },
   };
   const env = {
-    DB: binding, APP_URL: "http://127.0.0.1:4177/", PAGES_APP_URL: "https://owner.github.io/Graltitude/",
+    ENCIRCLE_ASSETS: {fetch: () => new Response("Dashboard assets")}, DB: binding, APP_URL: "http://127.0.0.1:4177/", PAGES_APP_URL: "https://owner.github.io/Graltitude/",
     STRAVA_CALLBACK_URL: "http://127.0.0.1:4177/auth/callback", STRAVA_CLIENT_ID: "123",
     STRAVA_CLIENT_SECRET: "fixture", TOKEN_KEY: Buffer.alloc(32, 1).toString("base64"),
-    WEBHOOK_SECRET: "hook-test", ENCIRCLE_IMPORT_KEY: "organizer-test",
+    WEBHOOK_SECRET: "hook-test", ENCIRCLE_IMPORT_KEY: "organizer-test", ENCIRCLE_STANDBY_KEY: "standby-test",
   } as unknown as Parameters<typeof worker.fetch>[1];
   const origin = "https://api.example";
   const call = (path: string, init: RequestInit = {}) => worker.fetch(new Request(origin + path, init), env);
   const auth = {Authorization: "Bearer organizer-test"};
-  assert.equal((await call("/encircle")).status, 200);
+  assert.equal((await call("/encircle")).status, 302);
+  assert.equal(await (await call("/encircle/")).text(), "Dashboard assets");
+  assert.match(await (await call("/encircle/connect")).text(), /public map/);
+  assert.equal((await call("/encircle/imports")).status, 403);
   assert.equal((await call("/encircle/accounts")).status, 403);
   assert.equal((await call("/encircle/accounts", {headers:{...auth, Origin:origin}})).status, 403);
   assert.deepEqual(await (await call("/encircle/accounts", {headers:auth})).json(), []);
   const originHeaders = {Origin: origin, "Content-Type":"application/x-www-form-urlencoded"};
   assert.equal((await call("/encircle/auth/start", {method:"POST", headers:originHeaders, body:"consent=no"})).status, 400);
-  const start = await call("/encircle/auth/start", {method:"POST", headers:originHeaders, body:"consent=yes"});
+  const start = await call("/encircle/auth/start", {method:"POST", headers:originHeaders, body:"consent=public-season-v1&name=Test+Rider"});
   assert.equal(start.status, 303);
   const authorize = new URL(start.headers.get("location")!);
   assert.equal(authorize.searchParams.get("redirect_uri"), origin + "/encircle/auth/callback");
@@ -62,8 +67,28 @@ test("Encircle shares the callback host and token office without replacing Gralt
     throw Error("Unexpected upstream call");
   });
   const finish = await call(callback,{headers:{Cookie:cookie}});
-  assert.equal(finish.status,200);
-  assert.match(await finish.text(),/Strava connected/);
+  assert.equal(finish.status,303);
+  assert.match(finish.headers.get("Location")!, /encircle\/#joined=/);
+  const [pending] = await (await call("/encircle/season")).json();
+  assert.equal(pending.name, "Test Rider");
+  assert.equal(pending.version, null);
+  const [job] = await (await call("/encircle/imports", {headers:auth})).json();
+  const territory = {squares:[[14,15,2]],enclosed:1};
+  const standby = {Authorization:"Bearer standby-test"};
+  assert.deepEqual(await (await call("/encircle/imports",{headers:standby})).json(),[]);
+  assert.equal((await call("/encircle/accounts",{headers:standby})).status,403);
+  assert.equal((await call("/encircle/athletes/7/activities?page=1",{headers:standby})).status,403);
+  const progress = "/encircle/imports/"+job.generation+"/progress";
+  assert.equal(await (await call(progress,{headers:standby})).json(),null);
+  assert.equal((await call(progress,{method:"POST",headers:standby,body:gzipSync('{"cursor":3}')})).status,200);
+  assert.deepEqual(JSON.parse(gunzipSync(Buffer.from(await (await call(progress,{headers:standby})).arrayBuffer())).toString()),{cursor:3});
+  const upload = await call("/encircle/imports/"+job.generation, {method:"POST",headers:auth,body:gzipSync(JSON.stringify(territory))});
+  assert.equal(upload.status,200);
+  const [published] = await (await call("/encircle/season")).json();
+  assert.deepEqual(Object.keys(published).sort(), ["id","name","version"]);
+  assert.deepEqual(await (await call("/encircle/imports",{headers:auth})).json(), []);
+  const file = await call("/encircle/territory/"+published.version);
+  assert.deepEqual(JSON.parse(gunzipSync(Buffer.from(await file.arrayBuffer())).toString()),territory);
   const row = db.prepare("SELECT * FROM sessions WHERE athlete='7'").get()!;
   assert.equal(row.id,"existing-session");
   assert.equal(row.session_until,expires);
@@ -81,4 +106,7 @@ test("Encircle shares the callback host and token office without replacing Gralt
   assert.equal(new URL(portable.headers.get("location")!).searchParams.get("redirect_uri"),env.STRAVA_CALLBACK_URL);
   await call("/events/hook-test",{method:"POST",body:JSON.stringify({object_type:"athlete",owner_id:7,updates:{authorized:"false"}})});
   assert.deepEqual(await (await call("/encircle/accounts",{headers:auth})).json(),[]);
+  assert.deepEqual(await (await call("/encircle/season")).json(),[]);
+  assert.equal((await call("/encircle/territory/"+published.version)).status,404);
+  assert.equal((await call("/encircle/imports/"+job.generation,{method:"POST",headers:auth})).status,409);
 });
