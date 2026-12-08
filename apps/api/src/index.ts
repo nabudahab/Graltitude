@@ -1,3 +1,5 @@
+import { encirclePage } from "./encircle-page.ts";
+
 interface Env {
   DB: D1Database;
   APP_URL: string;
@@ -7,6 +9,7 @@ interface Env {
   STRAVA_CLIENT_SECRET: string;
   TOKEN_KEY: string;
   WEBHOOK_SECRET: string;
+  ENCIRCLE_IMPORT_KEY?: string;
 }
 type Tokens = {
   access_token: string;
@@ -84,6 +87,125 @@ async function tokens(
   if (!r.ok)
     fail(401, "Strava authorization expired or was declined. Connect again.");
   return r.json();
+}
+async function sessionCredentials(e: Env, session: Session) {
+  let creds = JSON.parse(await open(e, session.credentials)) as {
+    access: string;
+    refresh: string;
+  };
+  if (session.expires < now() + 60) {
+    const token = await tokens(e, {
+      grant_type: "refresh_token",
+      refresh_token: creds.refresh,
+    });
+    creds = { access: token.access_token, refresh: token.refresh_token };
+    await e.DB.prepare(
+      "UPDATE sessions SET credentials=?,expires=? WHERE id=? AND credentials=?",
+    )
+      .bind(
+        await seal(e, JSON.stringify(creds)),
+        token.expires_at,
+        session.id,
+        session.credentials,
+      )
+      .run();
+  }
+  return creds;
+}
+
+const seasonStart = Date.parse("2026-08-01T04:00:00Z") / 1000;
+const seasonEnd = Date.parse("2026-12-06T05:00:00Z") / 1000;
+const seasonSports = new Set(["Ride", "MountainBikeRide", "GravelRide", "EBikeRide", "EMountainBikeRide", "Handcycle", "Velomobile"]);
+type SeasonRide = {id: number; athlete?: {id: number}; start_date: string; sport_type?: string; type?: string; trainer?: boolean; manual?: boolean; private?: boolean; visibility?: string};
+function eligible(r: SeasonRide) {
+  const started = Date.parse(r.start_date) / 1000;
+  return Number.isSafeInteger(r.id) && r.id > 0 && started >= seasonStart && started < seasonEnd &&
+    seasonSports.has(r.sport_type || r.type || "") && !r.trainer && !r.manual &&
+    r.private !== true && (r.visibility === "everyone" || r.visibility === "followers_only");
+}
+async function encircleRoute(req: Request, e: Env): Promise<Response> {
+  const u = new URL(req.url), path = u.pathname;
+  const cookiePath = "/encircle/auth";
+  const clear = `encircle_login=; Path=${cookiePath}; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
+  if (!e.ENCIRCLE_IMPORT_KEY) fail(503, "Encircle registration is not configured.");
+  if ((path === "/encircle" || path === "/encircle/") && req.method === "GET")
+    return encirclePage("Connect your Strava account", "Purdue Cycling Club territory season · August 1–December 5, 2026. The shared Strava app requests read-only permissions for Graltitude and Encircle. Only eligible non-private outdoor rides will count. No rides are fetched until the organizer starts the import.", true);
+  if (path === "/encircle/auth/start" && req.method === "POST") {
+    if (req.headers.get("Origin") !== u.origin || !req.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded"))
+      fail(403, "Origin denied.");
+    if (Number(req.headers.get("Content-Length")) > 256) fail(400, "Invalid form.");
+    const body = await req.text();
+    if (body.length > 256) fail(400, "Invalid form.");
+    const form = new URLSearchParams(body);
+    if (form.get("consent") !== "yes") fail(400, "Consent required.");
+    const nonce = random();
+    const login = await seal(e, JSON.stringify({nonce, exp: now() + 600, purpose: "encircle"}));
+    const redirect = new URL("https://www.strava.com/oauth/authorize");
+    redirect.search = new URLSearchParams({
+      client_id: e.STRAVA_CLIENT_ID, redirect_uri: u.origin + "/encircle/auth/callback",
+      response_type: "code", scope: "read,activity:read,activity:read_all", state: nonce,
+    }).toString();
+    return new Response(null, {status: 303, headers: {
+      Location: redirect.href,
+      "Set-Cookie": `encircle_login=${login}; Path=${cookiePath}; Max-Age=600; Secure; HttpOnly; SameSite=Lax`,
+      "Referrer-Policy": "strict-origin", "Cache-Control": "no-store",
+    }});
+  }
+  if (path === "/encircle/auth/callback" && req.method === "GET") {
+    const cookie = req.headers.get("Cookie")?.match(/(?:^|; )encircle_login=([^;]+)/)?.[1];
+    const declined = () => encirclePage("Connection not completed", "Return to the Encircle link and try again.", false, 400, clear);
+    if (!cookie) return declined();
+    let login;
+    try { login = JSON.parse(await open(e, cookie)); } catch { return declined(); }
+    if (login.nonce !== u.searchParams.get("state") || login.exp < now() || login.purpose !== "encircle" ||
+        !u.searchParams.get("code") || !u.searchParams.get("scope")?.split(",").includes("activity:read_all"))
+      return declined();
+    const token = await tokens(e, {grant_type: "authorization_code", code: u.searchParams.get("code")!});
+    if (!token.athlete || !Number.isSafeInteger(token.athlete.id) || !token.access_token || !token.refresh_token || !Number.isFinite(token.expires_at))
+      fail(502, "Invalid Strava authorization response.");
+    const athlete = String(token.athlete.id);
+    const encrypted = await seal(e, JSON.stringify({access: token.access_token, refresh: token.refresh_token}));
+    // An Encircle-only athlete has no usable Graltitude browser session.
+    // On conflict, preserve the existing Graltitude session ID and lifetime.
+    await e.DB.batch([
+      e.DB.prepare("INSERT INTO sessions VALUES (?,?,?,?,?) ON CONFLICT(athlete) DO UPDATE SET credentials=excluded.credentials,expires=excluded.expires")
+        .bind(await hash(random()), athlete, encrypted, token.expires_at, 0),
+      e.DB.prepare("INSERT INTO encircle_enrollments VALUES (?,?) ON CONFLICT(athlete) DO UPDATE SET consent_until=excluded.consent_until")
+        .bind(athlete, now() + 86400 * 30),
+    ]);
+    return encirclePage("Strava connected", "Your account is connected. The organizer will import season rides after everyone has joined. You can close this page.", false, 200, clear);
+  }
+  // Only the organizer's private importer can retrieve any enrolled account's data.
+  if (req.method !== "GET" || req.headers.get("Origin") || req.headers.get("Authorization") !== "Bearer " + e.ENCIRCLE_IMPORT_KEY)
+    fail(403, "Organizer access required.");
+  if (path === "/encircle/accounts") {
+    const rows = await e.DB.prepare("SELECT athlete FROM encircle_enrollments WHERE consent_until>? AND athlete IN (SELECT athlete FROM sessions) ORDER BY athlete")
+      .bind(now()).all<{athlete:string}>();
+    return json(rows.results.map(r => r.athlete));
+  }
+  const match = path.match(/^\/encircle\/athletes\/([1-9]\d*)\/(activities|activities\/([1-9]\d*)\/streams)$/);
+  if (!match) fail(404, "Unknown endpoint.");
+  const session = await e.DB.prepare("SELECT sessions.* FROM sessions JOIN encircle_enrollments USING(athlete) WHERE athlete=? AND consent_until>?")
+    .bind(match[1], now()).first<Session>();
+  if (!session) fail(404, "Account not connected.");
+  const creds = await sessionCredentials(e, session);
+  async function get<T>(suffix: string): Promise<T> {
+    const result = await fetch("https://www.strava.com/api/v3" + suffix, {headers: {Authorization: "Bearer " + creds.access}});
+    if (!result.ok) fail(result.status, "Strava request failed.");
+    return result.json();
+  }
+  if (!match[3]) {
+    const page = Number(u.searchParams.get("page"));
+    if (!Number.isSafeInteger(page) || page < 1 || page > 200) fail(400, "Invalid page.");
+    const rides = await get<SeasonRide[]>(`/athlete/activities?after=${seasonStart-1}&before=${seasonEnd}&per_page=200&page=${page}`);
+    if (!Array.isArray(rides)) fail(502, "Invalid activity list.");
+    // Preserve page boundaries: the importer stops only when the raw page is empty.
+    return json(rides.map(r => eligible(r) ? {id:r.id,start_date:r.start_date,sport_type:r.sport_type || r.type} : {sport_type:"ineligible"}));
+  }
+  const prefix = "/activities/" + match[3];
+  const ride = await get<SeasonRide>(prefix);
+  if (String(ride.athlete?.id) !== session.athlete || !eligible(ride)) fail(404, "Ride not eligible.");
+  return json(await get(prefix + "/streams?keys=latlng,time&key_by_type=true"));
 }
 async function route(req: Request, e: Env, appUrl: string, basePath: string): Promise<Response> {
   const u = new URL(req.url),
@@ -208,10 +330,11 @@ async function route(req: Request, e: Env, appUrl: string, basePath: string): Pr
         owner_id: number;
         updates?: { authorized?: string };
       }>();
-      if (v.object_type === "athlete" && v.updates?.authorized === "false")
-        await e.DB.prepare("DELETE FROM sessions WHERE athlete=?")
-          .bind(String(v.owner_id))
-          .run();
+      if (v.object_type === "athlete" && v.updates?.authorized === "false") {
+        const operations = [e.DB.prepare("DELETE FROM sessions WHERE athlete=?").bind(String(v.owner_id))];
+        if (e.ENCIRCLE_IMPORT_KEY) operations.push(e.DB.prepare("DELETE FROM encircle_enrollments WHERE athlete=?").bind(String(v.owner_id)));
+        await e.DB.batch(operations);
+      }
       return json({ ok: true });
     }
     fail(400, "Invalid event.");
@@ -232,27 +355,7 @@ async function route(req: Request, e: Env, appUrl: string, basePath: string): Pr
     return json({ ok: true });
   }
   if (req.method !== "GET") fail(405, "Unsupported method.");
-  let creds = JSON.parse(await open(e, session.credentials)) as {
-    access: string;
-    refresh: string;
-  };
-  if (session.expires < now() + 60) {
-    const token = await tokens(e, {
-      grant_type: "refresh_token",
-      refresh_token: creds.refresh,
-    });
-    creds = { access: token.access_token, refresh: token.refresh_token };
-    await e.DB.prepare(
-      "UPDATE sessions SET credentials=?,expires=? WHERE id=? AND credentials=?",
-    )
-      .bind(
-        await seal(e, JSON.stringify(creds)),
-        token.expires_at,
-        id,
-        session.credentials,
-      )
-      .run();
-  }
+  const creds = await sessionCredentials(e, session);
   // Strava read-limit usage ("15-minute,daily") from the latest response.
   let rateLimit: { usage: string; limit: string } | undefined;
   async function strava<T>(suffix: string): Promise<T> {
@@ -491,6 +594,11 @@ async function route(req: Request, e: Env, appUrl: string, basePath: string): Pr
 }
 export default {
   async fetch(req: Request, env: Env) {
+    const pathname = new URL(req.url).pathname;
+    if (pathname === "/encircle" || pathname.startsWith("/encircle/")) {
+      try { return await encircleRoute(req, env); }
+      catch (err) { return err instanceof Response ? err : json({error:"Encircle request failed."}, 500); }
+    }
     // Each frontend has a fixed return URL, CORS origin and OAuth cookie path.
     const pagesApp = new URL(req.url).pathname.startsWith("/pages/") && env.PAGES_APP_URL;
     const appUrl = pagesApp || env.APP_URL;
@@ -518,7 +626,10 @@ export default {
   },
   async scheduled(_event: ScheduledController, env: Env) {
     await env.DB.batch([
-      env.DB.prepare("DELETE FROM sessions WHERE session_until<=?").bind(now()),
+      ...(env.ENCIRCLE_IMPORT_KEY ? [env.DB.prepare("DELETE FROM encircle_enrollments WHERE consent_until<=?").bind(now())] : []),
+      env.DB.prepare(env.ENCIRCLE_IMPORT_KEY
+        ? "DELETE FROM sessions WHERE session_until<=? AND athlete NOT IN (SELECT athlete FROM encircle_enrollments)"
+        : "DELETE FROM sessions WHERE session_until<=?").bind(now()),
       env.DB.prepare("DELETE FROM handoffs WHERE expires<=?").bind(now()),
     ]);
   },
