@@ -228,17 +228,36 @@ async function encircleRoute(req: Request, e: Env): Promise<Response> {
     return result.json();
   }
   const allowed = (ride: SeasonRide) => eligible(ride) && (u.searchParams.get("public") !== "1" || ride.visibility === "everyone");
+  const publicOnly = u.searchParams.get("public") === "1";
   if (!match[3]) {
     const page = Number(u.searchParams.get("page"));
     if (!Number.isSafeInteger(page) || page < 1 || page > 200) fail(400, "Invalid page.");
     const rides = await get<SeasonRide[]>(`/athlete/activities?after=${seasonStart-1}&before=${seasonEnd}&per_page=200&page=${page}`);
     if (!Array.isArray(rides)) fail(502, "Invalid activity list.");
+    const withTickets = u.searchParams.get("tickets") === "1";
+    const exp = now() + 3600;
     // Preserve page boundaries: the importer stops only when the raw page is empty.
-    return json(rides.map(r => allowed(r) ? {id:r.id,start_date:r.start_date,sport_type:r.sport_type || r.type} : {sport_type:"ineligible"}));
+    return json(await Promise.all(rides.map(async r => {
+      if (!allowed(r)) return {sport_type:"ineligible"};
+      const item: {id: number; start_date: string; sport_type: string; ticket?: string} = {id:r.id,start_date:r.start_date,sport_type:r.sport_type || r.type || "Ride"};
+      if (withTickets) item.ticket = await seal(e, JSON.stringify({purpose:"encircle-stream-v1",athlete:session.athlete,id:r.id,pub:publicOnly,exp}));
+      return item;
+    })));
   }
   const prefix = "/activities/" + match[3];
-  const ride = await get<SeasonRide>(prefix);
-  if (String(ride.athlete?.id) !== session.athlete || !allowed(ride)) fail(404, "Ride not eligible.");
+  let verified = false;
+  const ticket = u.searchParams.get("ticket");
+  if (ticket) {
+    try {
+      const claim = JSON.parse(await open(e, ticket)) as {purpose?: string; athlete?: string; id?: number; pub?: boolean; exp?: number};
+      verified = claim.purpose === "encircle-stream-v1" && claim.athlete === session.athlete &&
+        String(claim.id) === match[3] && claim.pub === publicOnly && typeof claim.exp === "number" && claim.exp >= now();
+    } catch { /* Fall back to verifying the activity directly with Strava. */ }
+  }
+  if (!verified) {
+    const ride = await get<SeasonRide>(prefix);
+    if (String(ride.athlete?.id) !== session.athlete || !allowed(ride)) fail(404, "Ride not eligible.");
+  }
   return json(await get(prefix + "/streams?keys=latlng,time&key_by_type=true"));
 }
 async function route(req: Request, e: Env, appUrl: string, basePath: string): Promise<Response> {

@@ -54,6 +54,7 @@ test("Encircle shares the callback host and token office without replacing Gralt
   const expires = Math.floor(Date.now()/1000) + 1000;
   db.prepare("INSERT INTO sessions VALUES(?,?,?,?,?)").run("existing-session", "7", "old", expires, expires);
   const eligible = {id:12, athlete:{id:7}, start_date:"2026-08-01T04:00:00Z", sport_type:"Ride", visibility:"everyone"};
+  let activityFetches = 0;
   t.mock.method(globalThis, "fetch", async (input: RequestInfo|URL) => {
     const u = new URL(String(input));
     if (u.pathname === "/oauth/token") return Response.json({access_token:"fixture-access",refresh_token:"fixture-refresh",expires_at:expires,athlete:{id:7}});
@@ -61,7 +62,7 @@ test("Encircle shares the callback host and token office without replacing Gralt
       assert.equal(u.searchParams.get("after"),String(Date.parse("2026-08-01T04:00:00Z")/1000-1));
       return Response.json([eligible,{...eligible,id:13,visibility:"only_me"},{...eligible,id:14,start_date:"2026-12-06T05:00:00Z"}]);
     }
-    if (u.pathname.endsWith("/activities/12")) return Response.json(eligible);
+    if (u.pathname.endsWith("/activities/12")) { activityFetches++; return Response.json(eligible); }
     if (u.pathname.endsWith("/activities/13")) return Response.json({...eligible,id:13,visibility:"only_me"});
     if (u.pathname.endsWith("/activities/12/streams")) return Response.json({latlng:{data:[[1,2],[3,4]]}});
     throw Error("Unexpected upstream call");
@@ -98,7 +99,13 @@ test("Encircle shares the callback host and token office without replacing Gralt
   assert.equal((await call("/encircle/athletes/8/activities?page=1",{headers:auth})).status,404);
   const list = await (await call("/encircle/athletes/7/activities?page=1",{headers:auth})).json();
   assert.deepEqual(list,[{id:12,start_date:eligible.start_date,sport_type:"Ride"},{sport_type:"ineligible"},{sport_type:"ineligible"}]);
+  const ticketed = await (await call("/encircle/athletes/7/activities?page=1&public=1&tickets=1",{headers:auth})).json();
+  assert.equal(typeof ticketed[0].ticket, "string");
+  assert.equal((await call("/encircle/athletes/7/activities/12/streams?public=1&ticket="+encodeURIComponent(ticketed[0].ticket),{headers:auth})).status,200);
+  assert.equal(activityFetches, 0);
+  assert.equal((await call("/encircle/athletes/7/activities/13/streams?public=1&ticket="+encodeURIComponent(ticketed[0].ticket),{headers:auth})).status,404);
   assert.equal((await call("/encircle/athletes/7/activities/12/streams",{headers:auth})).status,200);
+  assert.equal(activityFetches, 1);
   assert.equal((await call("/encircle/athletes/7/activities/13/streams",{headers:auth})).status,404);
   const pages = await call("/pages/auth/start?challenge="+"a".repeat(64));
   assert.equal(new URL(pages.headers.get("location")!).searchParams.get("redirect_uri"),origin+"/pages/auth/callback");
