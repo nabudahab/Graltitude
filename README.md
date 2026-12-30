@@ -2,7 +2,7 @@
 
 A mobile-friendly cycling calibration and climb planner. Connect Strava or import power-meter GPX rides to populate your workspace. Select several bikes, review laps and whole rides with measured power, and compare flat-ground power and climb times.
 
-[Open Graltitude in your browser](https://nabudahab.github.io/Graltitude/). Choose **Connect with Strava**, authorize activity access, and select a bike. The browser runs the physics model.
+[Open Graltitude in your browser](https://graltitude.nabudahab.com/). Choose **Connect with Strava**, authorize activity access, and select a bike. The browser runs the physics model.
 
 ## Open Graltitude on Windows, macOS or Linux
 
@@ -76,9 +76,11 @@ To test a prediction, leave one separate ride unchecked. Choose a steady climb f
 
 Select **Actions → Deploy Graltitude to Pages → Run workflow** to publish an update. The repository uses **GitHub Actions** as its Pages source. The manual workflow tests, builds, and publishes the app.
 
-The hosted frontend uses the existing shared Worker and session database. The repository's `VITE_API_URL` Actions variable points to `https://graltitude-desktop-sync.graltitude.workers.dev/pages`. The Worker returns web sign-ins to the project URL configured in `PAGES_APP_URL`. Register `graltitude-desktop-sync.graltitude.workers.dev` as the authorization callback domain in the Strava app settings. Desktop sign-ins continue through the loopback callback.
+The hosted frontend uses the existing shared Worker and session database. The repository's `VITE_API_URL` Actions variable points to `https://graltitude-api.nabudahab.com/pages`. The Worker returns web sign-ins to the project URL configured in `PAGES_APP_URL`. Register `nabudahab.com` as the authorization callback domain in the Strava app settings; it covers `graltitude-api.nabudahab.com` and `encircle.nabudahab.com`. Desktop sign-ins continue through the loopback callback.
 
-If **Connect with Strava** returns `redirect_uri invalid`, open **My API Application → Edit** in the owner's Strava account and save the Worker hostname in **Authorization Callback Domain**. Enter the hostname alone. Run `npm run check:strava` to verify that Strava accepts the deployed callback and opens rider login. The check runs without athlete credentials. [Strava API settings](https://www.strava.com/settings/api)
+`graltitude.nabudahab.com` is the custom domain of the Pages site: a DNS-only CNAME record that points to `nabudahab.github.io`. Wrangler creates the records of the Worker's two addresses from `routes` in `apps/api/wrangler.shared.jsonc`. The desktop app and the Encircle importer use `https://graltitude-desktop-sync.graltitude.workers.dev`.
+
+If **Connect with Strava** returns `redirect_uri invalid`, open **My API Application → Edit** in the owner's Strava account and save `nabudahab.com` in **Authorization Callback Domain**. Enter the domain alone. Run `npm run check:strava` to verify that Strava accepts the deployed callback and opens rider login. The check runs without athlete credentials. [Strava API settings](https://www.strava.com/settings/api)
 
 ## Set up a standalone API Worker for another Pages deployment
 
@@ -105,4 +107,4 @@ Segment simulation uses quasi-steady speeds over distance, speed limits through 
 
 ### Encircle season enrollment
 
-The shared Worker also serves an isolated `/encircle` connection page and `/encircle/auth/callback` when configured with the organizer's `ENCIRCLE_IMPORT_KEY` secret. This uses the existing Strava authorization callback domain; it does not change the desktop callback or the `/pages` callback. Apply `0002_encircle.sql` to the existing shared D1 database before enabling this route. Consent is separate and expires after 30 days. The organizer's private importer can read eligible outdoor activity GPS data from the August 1–December 5, 2026 Indiana season only; it never receives refresh tokens. Existing Graltitude browser sessions retain their IDs when the same athlete enrolls.
+The shared Worker also serves Encircle at [encircle.nabudahab.com](https://encircle.nabudahab.com/), with an isolated `/encircle/connect` connection page and `/encircle/auth/callback` when configured with the organizer's `ENCIRCLE_IMPORT_KEY` secret. This uses the existing Strava authorization callback domain; it does not change the desktop callback or the `/pages` callback. Apply `0002_encircle.sql` to the existing shared D1 database before enabling this route. Consent is separate and expires after 30 days. The organizer's private importer can read eligible outdoor activity GPS data from the August 1–December 5, 2026 Indiana season only; it never receives refresh tokens. Existing Graltitude browser sessions retain their IDs when the same athlete enrolls.

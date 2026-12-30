@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 
 // Follow the same hosted sign-in request as a new rider, up to Strava's login page.
-const api = process.argv[2] ?? "https://graltitude-desktop-sync.graltitude.workers.dev/pages";
+const api = process.argv[2] ?? "https://graltitude-api.nabudahab.com/pages";
 const base = new URL(api.replace(/\/$/, "") + "/");
 const start = new URL("auth/start", base);
 start.searchParams.set("challenge", randomBytes(32).toString("hex"));
@@ -23,7 +23,7 @@ if (strava.status === 400) {
   const body = await strava.json();
   if (body.errors?.some((e) => e.field === "redirect_uri" && e.code === "invalid"))
     throw Error("In Strava's My API Application settings for app " +
-      authorize.searchParams.get("client_id") + ", set Authorization Callback Domain to " + callback.hostname);
+      authorize.searchParams.get("client_id") + ", set Authorization Callback Domain to " + callback.hostname + " or a domain above it");
 }
 const destination = login && new URL(login, authorize);
 if (strava.status !== 302 || !destination || destination.origin !== authorize.origin || destination.pathname !== "/login")

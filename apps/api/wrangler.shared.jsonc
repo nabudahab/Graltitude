@@ -6,12 +6,17 @@
   "build": { "command": "sh scripts/build-encircle.sh", "cwd": "." },
   "assets": { "directory": "../../dist/shared-assets", "binding": "ENCIRCLE_ASSETS", "run_worker_first": true },
   "workers_dev": true,
+  "routes": [
+    { "pattern": "encircle.nabudahab.com", "custom_domain": true },
+    { "pattern": "graltitude-api.nabudahab.com", "custom_domain": true }
+  ],
   "preview_urls": false,
   "triggers": { "crons": ["0 3 * * *"] },
   "vars": {
     "APP_URL": "http://127.0.0.1:4177/",
-    "PAGES_APP_URL": "https://nabudahab.github.io/Graltitude/",
-    "STRAVA_CALLBACK_URL": "http://127.0.0.1:4177/auth/callback"
+    "PAGES_APP_URL": "https://graltitude.nabudahab.com/",
+    "STRAVA_CALLBACK_URL": "http://127.0.0.1:4177/auth/callback",
+    "ENCIRCLE_URL": "https://encircle.nabudahab.com/"
   },
   "d1_databases": [
     {

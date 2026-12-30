@@ -117,3 +117,23 @@ test("Encircle shares the callback host and token office without replacing Gralt
   assert.equal((await call("/encircle/territory/"+published.version)).status,404);
   assert.equal((await call("/encircle/imports/"+job.generation,{method:"POST",headers:auth})).status,409);
 });
+
+test("Encircle's own address opens the map and the workers.dev page moves visitors to it", async () => {
+  const asked: string[] = [];
+  const env = {
+    ENCIRCLE_ASSETS: {fetch: (req: Request) => { asked.push(new URL(req.url).pathname); return new Response("Dashboard assets"); }},
+    APP_URL: "http://127.0.0.1:4177/", ENCIRCLE_IMPORT_KEY: "organizer-test", ENCIRCLE_URL: "https://encircle.example/",
+  } as unknown as Parameters<typeof worker.fetch>[1];
+  const call = (url: string, init?: RequestInit) => worker.fetch(new Request(url, init), env);
+  assert.equal(await (await call("https://encircle.example/")).text(), "Dashboard assets");
+  assert.deepEqual(asked, ["/encircle/"]);
+  const old = "https://sync.owner.workers.dev";
+  for (const [path, target] of [["/encircle", "/"], ["/encircle/", "/"], ["/encircle/connect", "/encircle/connect"]]) {
+    const moved = await call(old + path);
+    assert.equal(moved.status, 302);
+    assert.equal(moved.headers.get("location"), "https://encircle.example" + target);
+  }
+  // The importer and local runs stay where they are.
+  assert.equal((await call(old + "/encircle/imports")).status, 403);
+  assert.equal(await (await call("http://127.0.0.1:8787/encircle/")).text(), "Dashboard assets");
+});

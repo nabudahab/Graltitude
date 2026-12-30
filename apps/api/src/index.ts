@@ -8,6 +8,7 @@ interface Env {
   APP_URL: string;
   PAGES_APP_URL?: string;
   STRAVA_CALLBACK_URL?: string;
+  ENCIRCLE_URL?: string;
   STRAVA_CLIENT_ID: string;
   STRAVA_CLIENT_SECRET: string;
   TOKEN_KEY: string;
@@ -647,7 +648,19 @@ async function route(req: Request, e: Env, appUrl: string, basePath: string): Pr
 }
 export default {
   async fetch(req: Request, env: Env) {
-    const pathname = new URL(req.url).pathname;
+    const url = new URL(req.url);
+    if (env.ENCIRCLE_URL && (req.method === "GET" || req.method === "HEAD")) {
+      // Encircle's own address opens the map. Its files and sign-in stay under /encircle/.
+      if (url.host === new URL(env.ENCIRCLE_URL).host && url.pathname === "/") {
+        url.pathname = "/encircle/";
+        req = new Request(url, req);
+      }
+      // Strava accepts one callback domain, so visitors move to it before they sign in.
+      // The organizer's importer and the desktop app keep using the workers.dev address.
+      else if (url.hostname.endsWith(".workers.dev") && /^\/encircle(\/|\/connect)?$/.test(url.pathname))
+        return Response.redirect(new URL(url.pathname === "/encircle/connect" ? url.pathname : "/", env.ENCIRCLE_URL).href, 302);
+    }
+    const { pathname } = url;
     if (pathname === "/encircle" || pathname.startsWith("/encircle/")) {
       try { return await encircleRoute(req, env); }
       catch (err) { return err instanceof Response ? err : json({error:"Encircle request failed."}, 500); }
